@@ -103,6 +103,18 @@ class AccountUsageExporterTests(unittest.TestCase):
         self.assertIsNotNone(client.process.poll())
         self.assertFalse(client.reader.is_alive())
 
+    def test_early_server_exit_reports_its_cause_and_cleans_up(self):
+        client = exporter.RpcClient([sys.executable, '-c', ''], 5)
+        deadline = exporter.time.monotonic() + 5
+        while client.reader.is_alive() and exporter.time.monotonic() < deadline:
+            exporter.time.sleep(.01)
+        exporter.time.sleep(.1)
+        client.close()
+        self.assertEqual(client.process.returncode, 0)
+        self.assertTrue(client.process.stdout.closed)
+        with self.assertRaisesRegex(exporter.ExportError, 'closed'):
+            exporter.read_usage([sys.executable, '-c', ''], 5)
+
     @unittest.skipIf(os.name == 'nt', 'POSIX process-group assertion')
     def test_timeout_cleans_child_group(self):
         fake = self.root / 'child.py'

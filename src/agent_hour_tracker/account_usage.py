@@ -71,8 +71,8 @@ def close_process(process: subprocess.Popen) -> None:
         # this group ID until all group signals are finished.
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        except (ProcessLookupError, PermissionError):
+            pass  # macOS reports EPERM once only the exited leader remains.
     try:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
