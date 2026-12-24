@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Scan sessions faster by matching JSON strings with a compiled pattern instead of a per-byte loop. Accepted input, results and diagnostics are unchanged.
+
 ## 0.4.0
 
 - Add `agent-hours usage` for private daily token and measured-hours reports for Antigravity and Muse Code. Read retained local journals for Muse Code and show available results when a provider's data is missing.

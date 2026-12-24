@@ -47,6 +47,20 @@ _TIMESTAMP_PREFIX = re.compile(
     rb'^\s*\{\s*"timestamp"\s*:\s*"([^"\\]*)"(?=\s*[,}])'
 )
 _TASK_EVENT_TYPES_BYTES = frozenset((b"task_started", b"task_complete"))
+# One whole JSON string: unescaped ASCII, valid escapes and well-formed UTF-8.
+# Possessive repeats keep long transcript strings linear and backtrack-free.
+_JSON_STRING = re.compile(
+    rb'"(?:[\x20\x21\x23-\x5b\x5d-\x7f]++'
+    rb'|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})'
+    rb"|[\xc2-\xdf][\x80-\xbf]"
+    rb"|\xe0[\xa0-\xbf][\x80-\xbf]"
+    rb"|[\xe1-\xec\xee\xef][\x80-\xbf]{2}"
+    rb"|\xed[\x80-\x9f][\x80-\xbf]"
+    rb"|\xf0[\x90-\xbf][\x80-\xbf]{2}"
+    rb"|[\xf1-\xf3][\x80-\xbf]{3}"
+    rb"|\xf4[\x80-\x8f][\x80-\xbf]{2}"
+    rb')*+"'
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -514,67 +528,8 @@ def _skip_whitespace(raw_line: bytes, cursor: int) -> int:
 def _skip_json_string(raw_line: bytes, cursor: int) -> int | None:
     """Find a valid JSON string's end without copying its contents."""
 
-    if cursor >= len(raw_line) or raw_line[cursor] != ord('"'):
-        return None
-    cursor += 1
-    while cursor < len(raw_line):
-        byte = raw_line[cursor]
-        if byte == ord('"'):
-            return cursor + 1
-        if byte == ord("\\"):
-            cursor += 1
-            if cursor >= len(raw_line):
-                return None
-            escaped = raw_line[cursor]
-            if escaped == ord("u"):
-                if cursor + 4 >= len(raw_line):
-                    return None
-                if any(
-                    digit not in b"0123456789abcdefABCDEF"
-                    for digit in raw_line[cursor + 1 : cursor + 5]
-                ):
-                    return None
-                cursor += 5
-            elif escaped in b'"\\/bfnrt':
-                cursor += 1
-            else:
-                return None
-        elif byte < 0x20:
-            return None
-        elif byte >= 0x80:
-            cursor = _skip_utf8_codepoint(raw_line, cursor)
-            if cursor is None:
-                return None
-        else:
-            cursor += 1
-    return None
-
-
-def _skip_utf8_codepoint(raw_line: bytes, cursor: int) -> int | None:
-    first = raw_line[cursor]
-    if 0xC2 <= first <= 0xDF:
-        continuation_count = 1
-    elif 0xE0 <= first <= 0xEF:
-        continuation_count = 2
-    elif 0xF0 <= first <= 0xF4:
-        continuation_count = 3
-    else:
-        return None
-    end = cursor + continuation_count + 1
-    if end > len(raw_line):
-        return None
-    continuation = raw_line[cursor + 1 : end]
-    if any(byte not in range(0x80, 0xC0) for byte in continuation):
-        return None
-    if first == 0xE0 and continuation[0] < 0xA0:
-        return None
-    if first == 0xED and continuation[0] >= 0xA0:
-        return None
-    if first == 0xF0 and continuation[0] < 0x90:
-        return None
-    if first == 0xF4 and continuation[0] >= 0x90:
-        return None
-    return end
+    match = _JSON_STRING.match(raw_line, cursor)
+    return match.end() if match is not None else None
 
 
 def _skip_json_value(
