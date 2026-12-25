@@ -175,6 +175,12 @@ class MuseUsageTests(unittest.TestCase):
         self.assertEqual((status, err), (0, ""))
         self.assertIn("Tokens: 0 total", out)
 
+        status, out, _ = self._report(day_before, _DAY, "csv")
+        self.assertEqual(status, 1)
+        self.assertEqual([row["muse_tokens"] for row in csv.DictReader(io.StringIO(out))], ["0", ""])
+        status, out, _ = self._report(day_before, _DAY)
+        self.assertIn("Tokens: unavailable", out)
+
     def test_missing_tokens_are_scoped_to_the_requested_completion_dates(self):
         day_before = date(2026, 11, 17)
         missing = _model("2026-11-18T08:30:00Z", "run", "missing", duration=1_800_000)

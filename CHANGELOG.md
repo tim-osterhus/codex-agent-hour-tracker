@@ -11,6 +11,7 @@
 - Include Claude main sessions when a folder above the scanned one is named `subagents`.
 - Skip and count a Codex turn with an impossible start time instead of refusing the whole export.
 - Remove the partial file when `--export` or an account-usage export fails, for example on a full disk.
+- Show zero Muse Code tokens for dates without records when other dates in the report lack token counts, instead of marking every date unavailable.
 - Print reports whose labels or paths the terminal's encoding lacks, and reject labels with C1 control or text-direction override characters.
 - Run a version-manager `codex` shim under its own name in `account-usage`, and keep the real error when the Codex server closes early.
 - Website (not deployed): one unreadable score no longer hides the community list, managed GitHub users can sign in, scores show the owner's current login, and cancelling at GitHub returns to the page. Posting and deleting refresh every list, clear the posting status, and never report a deleted post as published.
