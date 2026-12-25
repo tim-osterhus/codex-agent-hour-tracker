@@ -10,6 +10,8 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .session_io import walk_files
+
 _NS = 1_000_000_000
 _MAX_RECORD = 8 * 1024 * 1024
 
@@ -20,39 +22,38 @@ class Timing:
     unreadable: int = 0
 
     def add(self, identity: bytes, start: int | None, end: int | None) -> None:
-        if start is not None and end is not None and 0 < start < end:
+        if not start or not end:  # Unset timestamps are absent, not damaged.
+            return
+        if start > end:
+            raise ValueError("reversed interval")
+        if start < end:
             self.intervals[identity].add((start, end))
 
     def daily_hours(self, timezone: ZoneInfo) -> dict[date, float]:
         totals: dict[date, int] = defaultdict(int)
         for intervals in self.intervals.values():
-            end = 0
-            start = 0
-            for a, b in sorted(intervals):
-                if a > end:
-                    if end:
-                        _add_day(totals, start, end, timezone)
-                    start, end = a, b
-                else:
-                    end = max(end, b)
-            if end:
-                _add_day(totals, start, end, timezone)
+            covered = 0
+            for start, end in sorted(intervals):
+                # Count overlap once, and each interval's new time on its own start date.
+                if end > covered:
+                    _add_day(totals, start, end - max(start, covered), timezone)
+                    covered = end
         return {day: duration / (_NS * 3600) for day, duration in totals.items()}
 
 
-def _add_day(totals: dict[date, int], start: int, end: int, timezone: ZoneInfo) -> None:
+def _add_day(totals: dict[date, int], start: int, elapsed: int, timezone: ZoneInfo) -> None:
     try:
         day = datetime.fromtimestamp(start // _NS, timezone).date()
     except (ValueError, OverflowError, OSError):
         return
-    totals[day] += end - start
+    totals[day] += elapsed
 
 
 def _antigravity_roots() -> set[Path]:
     configured = os.environ.get("ANTIGRAVITY_DATA_DIR")
     if configured:
         roots = (Path(p.strip()).expanduser() for p in configured.split(",") if p.strip())
-        return {root / "conversations" if (root / "conversations").is_dir() else root for root in roots}
+        return {root / "conversations" if _is_dir(root / "conversations") else root for root in roots}
     home = Path.home()
     names = ("antigravity", "antigravity-cli", "antigravity-ide", "antigravity-backup", "antigravity-acp")
     config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
@@ -61,29 +62,40 @@ def _antigravity_roots() -> set[Path]:
     }
 
 
+def _is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:  # Python 3.13 and earlier raise when the parent is unreadable.
+        return False
+
+
 def antigravity_timing() -> Timing:
     result = Timing()
     seen: set[Path] = set()
+
+    def skipped() -> None:
+        result.unreadable += 1
+
     for directory in _antigravity_roots():
-        try:
-            for path in directory.rglob("*.db"):
+        for path in walk_files(directory, lambda name: name.endswith(".db"), skipped):
+            try:
                 resolved = path.resolve()
-                if resolved in seen:
-                    continue
-                seen.add(resolved)
-                try:
+                if resolved not in seen:
+                    seen.add(resolved)
                     _antigravity_db(resolved, result)
-                except (OSError, sqlite3.Error, UnicodeError, ValueError):
-                    result.unreadable += 1
-        except OSError:
-            result.unreadable += 1
+            except (OSError, RuntimeError, sqlite3.Error, UnicodeError, ValueError):
+                skipped()
     return result
 
 
 def _antigravity_db(path: Path, result: Timing) -> None:
     # Only query the trajectory ID and bounded CortexStepMetadata. The step
     # payload, error details, prompts, and results are in other columns.
-    con = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1.0)
+    # A read-only open of a WAL database still creates -wal and -shm files beside it.
+    # Without a WAL there is nothing newer to read, so immutable avoids that write.
+    wal = path.with_name(path.name + "-wal")
+    options = "?mode=ro" if wal.exists() else "?mode=ro&immutable=1"
+    con = sqlite3.connect(path.as_uri() + options, uri=True, timeout=1.0)
     try:
         con.execute("PRAGMA trusted_schema=OFF")
         con.execute("PRAGMA query_only=ON")
@@ -166,7 +178,10 @@ def _stamp(blob: int | memoryview | None) -> int | None:
     if not isinstance(blob, memoryview):
         return None
     fields = _proto_fields(blob, {1, 2})
-    return _ns_timestamp(fields.get(1, 0), fields.get(2, 0))
+    stamp = _ns_timestamp(fields.get(1, 0), fields.get(2, 0))
+    if stamp is None:
+        raise ValueError("invalid timestamp")
+    return stamp
 
 
 def _ns_timestamp(seconds: object, nanos: object) -> int | None:

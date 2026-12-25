@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -65,6 +66,67 @@ class GoogleUsageTests(unittest.TestCase):
                 timing = antigravity_timing()
         self.assertEqual(timing.daily_hours(_UTC), {_DAY: 90 / 3600})
         self.assertEqual(timing.unreadable, 2)
+
+    def _timing(self, root, records, *, wal=False):
+        (root / "conversations").mkdir()
+        with closing(sqlite3.connect(root / "conversations" / "a.db")) as db, db:
+            if wal:
+                db.execute("PRAGMA journal_mode=WAL")
+            db.execute("CREATE TABLE steps(metadata BLOB)")
+            db.executemany("INSERT INTO steps VALUES (?)", [(v,) for v in records])
+        with patch.dict("os.environ", {"ANTIGRAVITY_DATA_DIR": str(root)}):
+            return antigravity_timing()
+
+    def test_reading_a_wal_database_leaves_no_files_behind(self):
+        with TemporaryDirectory() as folder:
+            timing = self._timing(Path(folder), [field(32, stamp(0)) + field(8, stamp(60))], wal=True)
+            self.assertEqual([p.name for p in (Path(folder) / "conversations").iterdir()], ["a.db"])
+        self.assertEqual((timing.daily_hours(_UTC), timing.unreadable), ({_DAY: 60 / 3600}, 0))
+
+    def test_uncheckpointed_wal_rows_are_read(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            with closing(sqlite3.connect(root / "a.db")) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE steps(metadata BLOB)")
+                db.execute("INSERT INTO steps VALUES (?)", (field(32, stamp(0)) + field(8, stamp(60)),))
+                db.commit()
+                with patch.dict("os.environ", {"ANTIGRAVITY_DATA_DIR": folder}):
+                    timing = antigravity_timing()
+        self.assertEqual(timing.daily_hours(_UTC), {_DAY: 60 / 3600})
+
+    def test_each_interval_counts_new_time_on_its_own_start_date(self):
+        midnight = 12 * 3600
+        records = [field(32, stamp(midnight - 60)) + field(8, stamp(midnight + 60)),
+                   field(32, stamp(midnight + 60)) + field(8, stamp(midnight + 3660)),
+                   field(32, stamp(midnight + 120)) + field(8, stamp(midnight + 180))]
+        with TemporaryDirectory() as folder:
+            timing = self._timing(Path(folder), records)
+        self.assertEqual(timing.daily_hours(_UTC), {_DAY: 120 / 3600, date(2026, 11, 24): 1.0})
+
+    def test_damaged_intervals_are_counted(self):
+        records = [field(32, stamp(60)) + field(8, stamp(0)),
+                   field(32, stamp(0)) + field(8, field(1, _TIME) + field(2, 2_000_000_000)),
+                   field(32, b"") + field(8, b"")]  # Unset timestamps are not damage.
+        with TemporaryDirectory() as folder:
+            timing = self._timing(Path(folder), records)
+        self.assertEqual((timing.daily_hours(_UTC), timing.unreadable), ({}, 2))
+
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs POSIX permissions")
+    def test_unreadable_folders_and_link_loops_are_counted_not_fatal(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder) / "data"
+            hidden = root / "conversations" / "hidden"
+            hidden.mkdir(parents=True)
+            (root / "conversations" / "loop.db").symlink_to("loop.db")
+            with patch.dict("os.environ", {"ANTIGRAVITY_DATA_DIR": str(root)}):
+                for locked, expected in ((hidden, 2), (root, 1)):
+                    locked.chmod(0)
+                    try:
+                        with self.subTest(locked=locked.name):
+                            self.assertEqual(antigravity_timing().unreadable, expected)
+                    finally:
+                        locked.chmod(0o700)
 
     def test_cli_renders_antigravity_and_combined_reports_without_exposing_ccusage_fields(self):
         def invoke(args, **kwargs):

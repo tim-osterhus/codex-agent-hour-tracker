@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -65,6 +66,30 @@ class MuseUsageTests(unittest.TestCase):
         log.parent.mkdir(parents=True)
         log.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
         return log
+
+    def test_damaged_records_are_counted_wherever_they_are_cut(self):
+        line = json.dumps(_model("2026-11-18T10:00:00Z", "run", "source", tokens={"total_tokens": 5}, duration=1000))
+        log = self._log("one", [])
+        for cut in (1, 60, len(line) // 2, len(line) - 1):
+            with self.subTest(cut=cut):
+                log.write_text(line[:cut] + "\n", encoding="utf-8")
+                self.assertEqual(scan_muse([self.root], ZoneInfo("UTC")).unreadable, 1)
+        log.write_text(line.replace('"payload_type"', '"payload_type'), encoding="utf-8")
+        self.assertEqual(scan_muse([self.root], ZoneInfo("UTC")).unreadable, 1)
+
+    def test_unusable_duration_keeps_tokens_and_is_counted(self):
+        self._log("one", [_model("2026-11-18T10:00:00Z", "run", "source", tokens={"total_tokens": 5}, duration=1000.5)])
+        scan = scan_muse([self.root], ZoneInfo("UTC"))
+        self.assertEqual((scan.tokens, scan.hours, scan.unreadable), ({_DAY: 5}, {}, 1))
+
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs POSIX permissions")
+    def test_unreadable_session_folder_is_counted(self):
+        self._log("one", [_model("2026-11-18T10:00:00Z", "run", "source", tokens={"total_tokens": 5})])
+        hidden = self.root / "two"
+        hidden.mkdir(mode=0)
+        self.addCleanup(hidden.chmod, 0o700)
+        scan = scan_muse([self.root], ZoneInfo("UTC"))
+        self.assertEqual((scan.tokens, scan.unreadable), ({_DAY: 5}, 1))
 
     def _report(self, start=_DAY, end=_DAY, output_format="text"):
         out, err = io.StringIO(), io.StringIO()

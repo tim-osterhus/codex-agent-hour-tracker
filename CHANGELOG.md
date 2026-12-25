@@ -4,6 +4,9 @@
 
 - Scan sessions faster by matching JSON strings with a compiled pattern instead of a per-byte loop. Accepted input, results and diagnostics are unchanged.
 - Report why an account-usage export failed when the Codex server exits early on macOS, instead of a generic local error.
+- Read closed Antigravity databases without leaving SQLite `-wal` and `-shm` files beside them.
+- Attribute each Antigravity interval to its own start date when it touches earlier work, instead of the first interval's date.
+- Count unreadable folders, damaged records and unusable durations in Antigravity and Muse Code reports, so partial totals carry a warning. Unreadable data roots and link loops no longer stop the report.
 
 ## 0.4.0
 

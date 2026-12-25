@@ -13,6 +13,7 @@ from typing import BinaryIO
 from zoneinfo import ZoneInfo
 
 from .scanner import _skip_json_value, _skip_whitespace, _top_level_object_field_start, _top_level_string_field
+from .session_io import walk_files
 
 _MAX_RECORD = 8 * 1024 * 1024
 _MICROSECOND = 1_000_000
@@ -55,9 +56,13 @@ def scan_muse(roots: list[Path] | None, timezone: ZoneInfo) -> MuseUsage:
     models: dict[Identity, _ModelCall] = {}
     tools: dict[Identity, Interval] = {}
     seen: set[Path] = set()
+
+    def skipped() -> None:
+        result.unreadable += 1
+
     for root in _default_roots() if roots is None else roots:
         try:
-            paths = [root] if root.is_file() else root.rglob("session.jsonl")
+            paths = [root] if root.is_file() else walk_files(root, "session.jsonl".__eq__, skipped)
             for path in paths:
                 resolved = path.resolve()
                 if resolved in seen:
@@ -135,10 +140,14 @@ def _scan_file(
             result.unreadable += 1
             continue
         if not any(marker in line for marker in _MARKERS):
-            if line.strip() and not line.lstrip().startswith(b"{"):
+            record = line.strip()
+            if record and not (record.startswith(b"{") and record.endswith(b"}")):
                 result.unreadable += 1
             continue
         kind = _string(line, b"payload_type")
+        if kind is None:
+            result.unreadable += 1
+            continue
         if kind in _LIFECYCLE:
             open_effects.clear()
             continue
@@ -166,6 +175,9 @@ def _scan_file(
                 result.unreadable += 1
                 continue
             call = _model_call(line, event, stamp)
+            duration = _field(line, b"duration_ms", event)
+            if call.duration_ms is None and duration is not None and not line.startswith(b"null", duration):
+                result.unreadable += 1
             key = run, source
             previous = models.get(key)
             if previous is None or call.end < previous.end:

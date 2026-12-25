@@ -48,17 +48,19 @@ _TIMESTAMP_PREFIX = re.compile(
 )
 _TASK_EVENT_TYPES_BYTES = frozenset((b"task_started", b"task_complete"))
 # One whole JSON string: unescaped ASCII, valid escapes and well-formed UTF-8.
-# Possessive repeats keep long transcript strings linear and backtrack-free.
+# Possessive repeats keep long transcript strings linear and backtrack-free. The
+# plain run is outside the alternation because PyPy misreads a repeat nested there.
 _JSON_STRING = re.compile(
-    rb'"(?:[\x20\x21\x23-\x5b\x5d-\x7f]++'
-    rb'|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})'
+    rb'"[\x20\x21\x23-\x5b\x5d-\x7f]*+(?:'
+    rb'(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})'
     rb"|[\xc2-\xdf][\x80-\xbf]"
     rb"|\xe0[\xa0-\xbf][\x80-\xbf]"
     rb"|[\xe1-\xec\xee\xef][\x80-\xbf]{2}"
     rb"|\xed[\x80-\x9f][\x80-\xbf]"
     rb"|\xf0[\x90-\xbf][\x80-\xbf]{2}"
     rb"|[\xf1-\xf3][\x80-\xbf]{3}"
-    rb"|\xf4[\x80-\x8f][\x80-\xbf]{2}"
+    rb"|\xf4[\x80-\x8f][\x80-\xbf]{2})"
+    rb'[\x20\x21\x23-\x5b\x5d-\x7f]*+'
     rb')*+"'
 )
 

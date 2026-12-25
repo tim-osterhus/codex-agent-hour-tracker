@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import BinaryIO
 
@@ -45,3 +47,22 @@ def open_session(path: Path) -> BinaryIO:
             raise ZstdUnavailableError("Zstandard support is unavailable")
         return zstd.open(path, "rb")
     return path.open("rb")
+
+
+def walk_files(
+    root: Path, matches: Callable[[str], bool], unreadable: Callable[[], None]
+) -> Iterator[Path]:
+    """Yield matching files, reporting directories that exist but cannot be listed.
+
+    Path.rglob hides those directories. A missing root is not an error.
+    """
+
+    def failed(error: OSError) -> None:
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            unreadable()
+
+    for folder, directories, names in os.walk(root, onerror=failed):
+        directories.sort()
+        for name in sorted(names):
+            if matches(name):
+                yield Path(folder, name)
