@@ -126,7 +126,7 @@ def _completion(
 
 
 def _scan_file(
-    session_file: Path, diagnostics: ScanDiagnostics
+    session_file: Path, diagnostics: ScanDiagnostics, root: Path | None = None
 ) -> list[tuple[str, _ParsedTurn]]:
     """Read main timers and exact foreground Agent completion telemetry.
 
@@ -136,8 +136,10 @@ def _scan_file(
     """
     observations: list[tuple[str, _ParsedTurn]] = []
     native_records = 0
+    # Folders above the scan root say nothing about who wrote the transcript.
+    below = session_file.relative_to(root.parent) if root else session_file
     child_transcript = (
-        "subagents" in session_file.parts
+        "subagents" in below.parts
         or session_file.name.startswith("agent-")
         and session_file.name.endswith((".jsonl", ".jsonl.zst"))
     )

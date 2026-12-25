@@ -253,6 +253,66 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(archive["diagnostics"]["traversal_errors"], 1)
         self.assertNotIn("secret path", json.dumps(archive))
 
+    def test_write_removes_the_partial_file_when_the_disk_fills(self) -> None:
+        archive = archive_with_observations(observation("one", 1.0, "root"))
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "full.json"
+            with patch.object(json, "dump", side_effect=OSError("disk full")):
+                with self.assertRaises(ArchiveError):
+                    write_archive(archive, path)
+            self.assertFalse(path.exists())
+            path.write_text("someone else's file")
+            with self.assertRaises(ArchiveError):
+                write_archive(archive, path)
+            self.assertEqual(path.read_text(), "someone else's file")
+
+    def test_labels_cannot_drive_a_terminal(self) -> None:
+        archive = archive_with_observations(observation("one", 1.0, "root"))
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "label.json"
+            for character in "\x7f\x80\x9b\u202e\u2066":
+                with self.subTest(character=ascii(character)):
+                    with self.assertRaises(ArchiveError):
+                        write_archive({**archive, "label": f"a{character}b"}, path)
+            write_archive({**archive, "label": "maison \u200eעברית"}, path)
+
+    def test_one_impossible_start_does_not_block_the_archive(self) -> None:
+        def turn(turn_id: str, started_at: float) -> list[dict[str, object]]:
+            return [
+                {"type": "event_msg", "payload": {"type": "task_started", "turn_id": turn_id, "started_at": started_at}},
+                {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn_id, "duration_ms": 1000}},
+            ]
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            directory = Path(temporary_directory)
+            records = [
+                {"type": "session_meta", "payload": {"source": "cli"}},
+                *turn("good", 1_790_000_000),
+                *turn("milliseconds", 1_790_000_000_000),
+            ]
+            (directory / "rollout.jsonl").write_text("\n".join(map(json.dumps, records)) + "\n")
+            archive = collect_archive([directory])
+        self.assertEqual([item["started_at"] for item in archive["observations"]], [1_790_000_000])
+        self.assertGreaterEqual(archive["diagnostics"]["malformed_lines"], 1)
+
+    def test_claude_root_below_a_subagents_folder_keeps_main_sessions(self) -> None:
+        event = {
+            "type": "system", "subtype": "turn_duration", "durationMs": 2500,
+            "uuid": "00000000-0000-4000-8000-000000000001", "sessionId": "00000000-0000-4000-8000-000000000002",
+            "timestamp": "2026-11-12T12:00:03.000Z", "isSidechain": False,
+        }
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory) / "subagents" / "projects"
+            child = root / "project" / "subagents"
+            child.mkdir(parents=True)
+            (root / "project" / "main.jsonl").write_text(json.dumps(event) + "\n")
+            event["uuid"] = "00000000-0000-4000-8000-000000000003"
+            (child / "worker.jsonl").write_text(json.dumps(event) + "\n")
+            for path, expected in ((root, 1), (child, 0), (child / "worker.jsonl", 0)):
+                with self.subTest(path=path.name):
+                    archive = collect_archive([], claude_paths=[path])
+                    self.assertEqual(len(archive["observations"]), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

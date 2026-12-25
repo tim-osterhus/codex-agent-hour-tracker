@@ -258,3 +258,14 @@ test("expand-only migration preserves stored legacy Codex rows and old writer SQ
   assert.equal((await add("new-after-upgrade", providerScore("claude"))).status, "accepted");
   assert.equal((await quotaForUser(db, USER_ID, NOW)).used, 3);
 });
+
+test("scores follow their owner's current GitHub login", async () => {
+  await add("rename-codex", score(), NOW, 77, "old-name");
+  await add("rename-claude", providerScore("claude"), NOW, 77, "old-name");
+  await db.prepare("UPDATE github_users SET login = 'new-name' WHERE github_id = 77").run();
+  for (const provider of ["codex", "claude"]) {
+    const board = await getPublicScores(db, "interactive-only", { now: NOW, provider });
+    assert.deepEqual(board.map(({ login }) => login), ["new-name"], provider);
+  }
+  assert.deepEqual((await getUserScores(db, 77)).map(({ login }) => login), ["new-name", "new-name"]);
+});

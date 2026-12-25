@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import os
@@ -42,6 +43,9 @@ def main(argv: list[str] | None = None) -> int:
     """Run the agent-hour tracker CLI and return a process exit code."""
 
     argv = list(sys.argv[1:] if argv is None else argv)
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        # A label or path the terminal's encoding lacks must not end the report.
+        sys.stdout.reconfigure(errors="backslashreplace")
     if argv and argv[0] == "account-usage":
         from .account_usage import main as account_usage_main
 
@@ -344,7 +348,7 @@ def _resolve_provider_dirs(arguments: argparse.Namespace) -> dict[str, list[Path
             directories[provider] = list(explicit[provider])
         elif not arguments.merge:
             default = defaults[provider]
-            if arguments.provider != "all" or default.is_dir():
+            if arguments.provider != "all" or os.path.isdir(default):
                 directories[provider] = [default]
     return directories
 
@@ -358,7 +362,7 @@ def _load_report_inputs(
         raise _InputError("error: no sessions directories or archives were provided")
     for roots in directories.values():
         for sessions_dir in roots:
-            if not sessions_dir.is_dir():
+            if not os.path.isdir(sessions_dir):
                 message = "error: sessions directory is missing or not a directory"
                 if not arguments.share:
                     message += f": {sessions_dir}"
@@ -460,7 +464,7 @@ def _export_archive(arguments: argparse.Namespace, stderr: TextIO) -> int:
         return 2
     for roots in directories.values():
         for sessions_dir in roots:
-            if not sessions_dir.is_dir():
+            if not os.path.isdir(sessions_dir):
                 print(f"error: sessions directory is missing or not a directory: {sessions_dir}", file=stderr)
                 return 2
     try:
@@ -523,6 +527,7 @@ def _write_archive_diagnostics(archive: dict, stderr: TextIO) -> None:
         ("unsupported_paths", "Unsupported paths"),
         ("missing_paths", "Missing paths"),
         ("decompression_errors", "Decompression errors"),
+        ("open_errors", "Open errors"),
         ("traversal_errors", "Traversal errors"),
     )
     for field_name, display_name in labels:

@@ -179,3 +179,33 @@ test("configured sign-in remains available while new submissions are disabled", 
   const response = await routeCommunity(request("/auth/login"), env, { now: NOW });
   assert.equal(response.status, 302);
 });
+
+test("managed-user logins with an underscore can sign in", async () => {
+  const login = await routeCommunity(request("/auth/login"), env, { now: NOW });
+  const state = new URL(login.headers.get("location")).searchParams.get("state");
+  const response = await routeCommunity(
+    request(`/auth/callback?state=${state}&code=oauth-code`, { cookie: `${OAUTH_COOKIE}=${cookieValue(login, OAUTH_COOKIE)}` }),
+    env,
+    {
+      now: NOW + 1_000,
+      fetchImpl: async (url) =>
+        Response.json(url.includes("access_token") ? { access_token: "github-access-token" } : { id: 2, login: "octocat_acme" }),
+    },
+  );
+  assert.equal(response.status, 302);
+  assert.ok(cookieValue(response, SESSION_COOKIE));
+});
+
+test("cancelling at GitHub returns to the community page without a session", async () => {
+  const login = await routeCommunity(request("/auth/login"), env, { now: NOW });
+  const state = new URL(login.headers.get("location")).searchParams.get("state");
+  const response = await routeCommunity(
+    request(`/auth/callback?error=access_denied&state=${state}`, { cookie: `${OAUTH_COOKIE}=${cookieValue(login, OAUTH_COOKIE)}` }),
+    env,
+    { now: NOW + 1_000, fetchImpl: async () => assert.fail("cancelling must not call GitHub") },
+  );
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("location"), "https://agenthours.dev/community/");
+  assert.doesNotMatch(response.headers.get("set-cookie"), new RegExp(SESSION_COOKIE));
+  assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM sessions").first()).count, 0);
+});

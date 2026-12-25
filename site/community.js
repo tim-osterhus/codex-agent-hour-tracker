@@ -259,6 +259,7 @@ $("post-score").addEventListener("click", async () => {
     clear();
     $("score-json").value = "";
     $("score-file").value = "";
+    $("post-status").textContent = "";
     $("import-status").textContent =
       "Your score is public. You can delete it below.";
     await Promise.allSettled([loadBoard({ fresh: true }), loadSession()]);
@@ -281,12 +282,21 @@ async function loadBoard({ fresh = false } = {}) {
   try {
     const data = await api(
       "scores?scope=" + scope + "&provider=" + provider,
-      fresh ? { cache: "no-store" } : {},
+      // Replace the browser's cached copy too, so switching boards stays current.
+      fresh ? { cache: "reload" } : {},
     );
     if (current !== boardRevision) return;
     if (!Array.isArray(data.scores)) throw new Error();
+    let hidden = 0;
     for (const row of data.scores.slice(0, 50)) {
-      const score = parseScore(JSON.stringify(row.score));
+      let score;
+      try {
+        score = parseScore(JSON.stringify(row.score));
+      } catch {
+        // For example, a timezone newer than this browser's timezone data.
+        hidden++;
+        continue;
+      }
       if (score.scope !== scope || scoreProvider(score) !== provider) continue;
       const tr = document.createElement("tr");
       for (const value of [
@@ -304,7 +314,11 @@ async function loadBoard({ fresh = false } = {}) {
     }
     const count = $("score-rows").children.length;
     $("score-table").hidden = count === 0;
-    $("board-status").textContent = count ? "" : "No scores in this list yet.";
+    $("board-status").textContent = hidden
+      ? `This browser can’t show ${hidden} of the scores in this list.`
+      : count
+        ? ""
+        : "No scores in this list yet.";
   } catch {
     if (current === boardRevision)
       $("board-status").textContent =
@@ -339,6 +353,13 @@ async function loadSession() {
       button.disabled = true;
       try {
         await api("scores", mutation("DELETE", { scope: row.score.scope, provider: scoreProvider(row.score) }));
+        // Reusing the ID of a deleted post would report success without posting.
+        if (
+          requestId &&
+          state.score.scope === row.score.scope &&
+          scoreProvider(state.score) === scoreProvider(row.score)
+        )
+          requestId = crypto.randomUUID();
         $("account-status").textContent =
           "Score deleted. Your post limit stays the same.";
         await Promise.all([loadSession(), loadBoard({ fresh: true })]);

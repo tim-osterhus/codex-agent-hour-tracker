@@ -7,6 +7,13 @@
 - Read closed Antigravity databases without leaving SQLite `-wal` and `-shm` files beside them.
 - Attribute each Antigravity interval to its own start date when it touches earlier work, instead of the first interval's date.
 - Count unreadable folders, damaged records and unusable durations in Antigravity and Muse Code reports, so partial totals carry a warning. Unreadable data roots and link loops no longer stop the report.
+- Count unreadable session folders in Codex-only reports, and show open errors after `--export`.
+- Include Claude main sessions when a folder above the scanned one is named `subagents`.
+- Skip and count a Codex turn with an impossible start time instead of refusing the whole export.
+- Remove the partial file when `--export` or an account-usage export fails, for example on a full disk.
+- Print reports whose labels or paths the terminal's encoding lacks, and reject labels with C1 control or text-direction override characters.
+- Run a version-manager `codex` shim under its own name in `account-usage`, and keep the real error when the Codex server closes early.
+- Website (not deployed): one unreadable score no longer hides the community list, managed GitHub users can sign in, scores show the owner's current login, and cancelling at GitHub returns to the page. Posting and deleting refresh every list, clear the posting status, and never report a deleted post as published.
 
 ## 0.4.0
 

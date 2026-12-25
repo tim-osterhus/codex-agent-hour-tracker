@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from datetime import UTC, date, datetime
@@ -578,6 +579,46 @@ class CliTests(unittest.TestCase):
         self.assertIn("\\u001b", displayed)
         self.assertLessEqual(len(displayed), 130)
         self.assertTrue(displayed.endswith('..."'))
+
+    def test_label_outside_the_output_encoding_is_escaped(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            write_rollout(root, "rollout.jsonl", event_rollout())
+            exported = root / "machine.json"
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["--sessions-dir", str(root), "--export", str(exported), "--label", "büro 机"]), 0)
+            raw = io.BytesIO()
+            with (
+                contextlib.redirect_stdout(io.TextIOWrapper(raw, encoding="ascii")) as output,
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = main(["--timezone", "UTC", "--start", "2026-06-01", "--end", "2026-06-03",
+                             "--merge", str(exported), "--merge", str(exported)])
+                output.flush()
+        self.assertEqual(code, 0)
+        self.assertIn(b"b\\xfcro \\u673a", raw.getvalue())
+
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs POSIX permissions")
+    def test_unreadable_inputs_are_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            path = write_rollout(root, "rollout.jsonl", event_rollout())
+            path.chmod(0o000)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                self.assertEqual(main(["--sessions-dir", str(root), "--export", str(root / "out.json")]), 0)
+            self.assertIn("Open errors: 1", stderr.getvalue())
+
+            parent = root / "locked"
+            (parent / "sessions").mkdir(parents=True)
+            parent.chmod(0o000)
+            try:
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    self.assertEqual(main(["--sessions-dir", str(parent / "sessions"), "--timezone", "UTC"]), 2)
+            finally:
+                parent.chmod(0o700)
+            self.assertIn("error: sessions directory is missing", stderr.getvalue())
 
 
 if __name__ == "__main__":

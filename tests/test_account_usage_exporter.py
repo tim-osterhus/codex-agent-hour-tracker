@@ -345,6 +345,41 @@ class AccountUsageExporterTests(unittest.TestCase):
         with self.assertRaises(exporter.ExportError):
             exporter.write_export({}, self.root / 'out', '../escape')
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX file export')
+    def test_full_disk_leaves_no_partial_export(self):
+        output = self.root / 'full'
+        real = os.fdopen
+
+        class Full(io.StringIO):
+            def close(self):
+                if not self.closed:
+                    super().close()
+                    raise OSError('disk full')
+
+        def fdopen(fd, *args, **kwargs):
+            real(fd, *args, **kwargs).close()
+            return Full()
+
+        with mock.patch.object(exporter.os, 'fdopen', fdopen), self.assertRaises(OSError):
+            exporter.write_export({'dailyUsageBuckets': None}, output, 'account')
+        self.assertEqual(list(output.iterdir()), [])
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX symlink shim')
+    def test_shim_keeps_the_name_it_was_found_under(self):
+        manager = self.root / 'manager'
+        manager.write_text('#!/bin/sh\n')
+        shim = self.root / 'codex'
+        shim.symlink_to(manager)
+        self.assertEqual(exporter.resolve_codex(str(shim)), str(shim))
+
+    def test_closing_a_dead_process_ignores_unsent_input(self):
+        stdin = mock.Mock(close=mock.Mock(side_effect=BrokenPipeError))
+        stdout = mock.Mock()
+        process = mock.Mock(pid=1, stdin=stdin, stdout=stdout)
+        with mock.patch.object(exporter.os, 'killpg', create=True), mock.patch.object(exporter.subprocess, 'run'):
+            exporter.close_process(process)
+        stdout.close.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

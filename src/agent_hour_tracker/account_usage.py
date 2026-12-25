@@ -17,6 +17,7 @@ secured POSIX host; direct Windows file output fails closed (ACLs unverified).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import datetime as dt
 from collections import Counter
@@ -57,7 +58,8 @@ def resolve_codex(explicit: str | None) -> str:
             if (Path(candidate).suffix.lower() in ('.cmd', '.bat')
                     or (os.name == 'nt' and Path(candidate).suffix.lower() != '.exe')):
                 raise ExportError('PATH resolves to a Windows shell shim; pass a native codex.exe using --codex.')
-            return str(Path(candidate).resolve())
+            # Version-manager shims choose the program from the name they are run as.
+            return os.path.abspath(candidate)
     raise ExportError('Codex executable unavailable; pass its path using --codex.')
 
 
@@ -80,7 +82,8 @@ def close_process(process: subprocess.Popen) -> None:
         process.wait(timeout=5)
     for stream in (process.stdin, process.stdout):
         if stream:
-            stream.close()
+            with contextlib.suppress(OSError):  # unsent input to a dead process
+                stream.close()
 
 
 def unique_json_object(pairs):
@@ -279,7 +282,8 @@ def write_export(data, output_dir: Path, label: str):
         return paths
     except BaseException:
         for handle in handles:
-            handle.close()
+            with contextlib.suppress(OSError):  # closing retries the failed write
+                handle.close()
         for path in created:
             path.unlink(missing_ok=True)
         raise
@@ -325,7 +329,7 @@ def main(argv=None):
             'dailyTimezone': None, 'dailyCoverage': 'all buckets returned; retention and lifetime completeness unknown',
         }
         if args.stdout:
-            json.dump(data, sys.stdout, ensure_ascii=False)
+            json.dump(data, sys.stdout)
             sys.stdout.write('\n')
         else:
             write_export(data, args.output_dir, args.label)

@@ -17,6 +17,7 @@ from .session_io import (
     is_session_file,
     open_session,
     prefer_plain_session,
+    walk_files,
 )
 
 __all__ = [
@@ -29,6 +30,8 @@ __all__ = [
 _MISSING = object()
 _SOURCE_FINGERPRINT_LENGTH = 16
 _MAX_EVENT_GAP_SECONDS = 1_800.0
+# The last start that every timezone can still show as a calendar date.
+_MAX_TIMESTAMP = 253_402_128_000.0
 _MAX_TURN_ID_BYTES = 256
 _MAX_NUMERIC_BYTES = 64
 _MAX_SOURCE_BYTES = 256
@@ -117,10 +120,14 @@ def scan_sessions(sessions_dir: Path) -> ScanResult:
     best_turns: dict[object, _ParsedTurn] = {}
     best_root_turns: dict[object, _ParsedTurn] = {}
 
+    def unreadable() -> None:
+        diagnostics.traversal_errors += 1
+
     session_files = {
         prefer_plain_session(path)
-        for path in sessions_dir.rglob("*")
-        if is_session_file(path)
+        for path in walk_files(
+            sessions_dir, lambda name: is_session_file(Path(name)), unreadable
+        )
     }
     for session_file in sorted(session_files):
         diagnostics.files_scanned += 1
@@ -821,7 +828,7 @@ def _timestamp(value: object) -> tuple[bool, float | None]:
         converted = float(value)
     except (TypeError, ValueError, OverflowError):
         return False, None
-    if not _nonnegative_finite(converted):
+    if not 0 <= converted <= _MAX_TIMESTAMP:
         return False, None
     return True, converted
 

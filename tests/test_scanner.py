@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import tempfile
 import unittest
 from collections import Counter
@@ -1119,6 +1120,17 @@ class ScannerTests(unittest.TestCase):
 
         self.assertEqual(result.turns, [CompletedTurn(1_780_272_000, 30.0)])
         self.assertEqual(skip_calls, 1)
+
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs POSIX permissions")
+    def test_unreadable_folder_is_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            locked = Path(temporary_directory) / "locked"
+            locked.mkdir(mode=0o000)
+            try:
+                result = scan_sessions(Path(temporary_directory))
+            finally:
+                locked.chmod(0o700)
+        self.assertEqual(result.diagnostics.traversal_errors, 1)
 
 
 if __name__ == "__main__":
