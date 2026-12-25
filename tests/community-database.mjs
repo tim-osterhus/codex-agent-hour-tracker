@@ -168,6 +168,20 @@ test("successful request replay is idempotent while a different payload conflict
   assert.equal((await quotaForUser(db, USER_ID, NOW)).used, 1);
 });
 
+test("a replay is only confirmed while that post is still public", async () => {
+  for (const [name, value] of [["codex", score()], ["claude", providerScore("claude")]]) {
+    const post = `gone-${name}`;
+    await add(post, value);
+    assert.equal((await add(post, value)).status, "replayed");
+    await deleteOwnScore(db, { githubId: USER_ID, scope: "interactive-only", provider: name });
+    assert.equal((await add(post, value)).status, "request_gone");
+  }
+  await add("gone-first", score("interactive-only", 50));
+  await add("gone-second", score("interactive-only", 51));
+  assert.equal((await add("gone-first", score("interactive-only", 50))).status, "request_gone");
+  assert.equal((await quotaForUser(db, USER_ID, NOW)).used, 4);
+});
+
 test("deleting the current score does not refund the private quota ledger", async () => {
   await add("00000000-0000-4000-8000-000000000301", score());
   await deleteOwnScore(db, { githubId: USER_ID, scope: "interactive-only" });

@@ -262,6 +262,11 @@ function requestIdValue(value) {
   return value.toLowerCase();
 }
 
+function rejectUnpublished({ status }) {
+  if (status === "request_conflict") throw error("request_id_conflict", 409, "The request ID was already used for another score.");
+  if (status === "request_gone") throw error("request_gone", 409, "This post was already deleted or replaced.");
+}
+
 async function postScore(request, env, { now, fetchImpl }) {
   enabledOrThrow(env);
   const session = await requireMutationSession(request, env, now);
@@ -279,15 +284,9 @@ async function postScore(request, env, { now, fetchImpl }) {
     throw caught;
   }
   const digest = await scoreDigest(score);
-  const existing = await findAcceptedRequest(db, requestId);
+  const existing = await findAcceptedRequest(db, requestId, { githubId: session.githubId, scope: score.scope, digest });
   if (existing) {
-    if (
-      Number(existing.github_id) !== session.githubId ||
-      existing.scope !== score.scope ||
-      existing.score_digest !== digest
-    ) {
-      throw error("request_id_conflict", 409, "The request ID was already used for another score.");
-    }
+    rejectUnpublished(existing);
     return responseJson({
       ok: true,
       quota: await quotaForUser(db, session.githubId, now),
@@ -306,7 +305,7 @@ async function postScore(request, env, { now, fetchImpl }) {
     score,
     now,
   });
-  if (result.status === "request_conflict") throw error("request_id_conflict", 409, "The request ID was already used for another score.");
+  rejectUnpublished(result);
   if (result.status === "quota_exceeded") throw error("quota_exceeded", 429, "The rolling community posting quota has been reached.");
   return responseJson({ ok: true, quota: result.quota });
 }

@@ -37,15 +37,15 @@ function normalizedProvider(provider = "codex") {
 async function requestRow(db, requestId) {
   return db
     .prepare(
-      "SELECT request_id, github_id, scope, score_digest FROM quota_events WHERE request_id = ?",
+      "SELECT request_id, github_id, scope, score_digest, EXISTS (SELECT 1 FROM community_scores WHERE request_id = q.request_id AND github_id = q.github_id) OR EXISTS (SELECT 1 FROM community_provider_scores WHERE request_id = q.request_id AND github_id = q.github_id) AS published FROM quota_events AS q WHERE request_id = ?",
     )
     .bind(requestId)
     .first();
 }
 
-export async function findAcceptedRequest(db, requestId) {
+export async function findAcceptedRequest(db, requestId, expected) {
   if (typeof requestId !== "string" || requestId.length > 128) return null;
-  return requestRow(db, requestId);
+  return requestResult(await requestRow(db, requestId), expected);
 }
 
 function requestResult(existing, { githubId, scope, digest }) {
@@ -57,7 +57,8 @@ function requestResult(existing, { githubId, scope, digest }) {
   ) {
     return { status: "request_conflict" };
   }
-  return { status: "replayed" };
+  // The ledger outlives the score, which may have been deleted or replaced since.
+  return { status: Number(existing.published) ? "replayed" : "request_gone" };
 }
 
 async function quotaSummary(db, githubId, now) {

@@ -14,7 +14,7 @@
 - Show zero Muse Code tokens for dates without records when other dates in the report lack token counts, instead of marking every date unavailable.
 - Print reports whose labels or paths the terminal's encoding lacks, and reject labels with C1 control or text-direction override characters.
 - Run a version-manager `codex` shim under its own name in `account-usage`, and keep the real error when the Codex server closes early.
-- Website (not deployed): one unreadable score no longer hides the community list, managed GitHub users can sign in, scores show the owner's current login, and cancelling at GitHub returns to the page. Posting and deleting refresh every list, clear the posting status, and never report a deleted post as published.
+- Website (not deployed): one unreadable score no longer hides the community list, managed GitHub users can sign in, scores show the owner's current login, and cancelling at GitHub returns to the page. After a post or delete, every list is read fresh in that page. Retrying a post that was since deleted or replaced says so instead of calling it public.
 
 ## 0.4.0
 
