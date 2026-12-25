@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,12 @@ class Usage:
     tokens: dict[date, int] | None
     hours: dict[date, float]
     missing_token_days: set[date] = field(default_factory=set)
+
+    @property
+    def tokens_unavailable(self) -> bool:
+        """Whether no record in the report has a token count, though some should."""
+
+        return self.tokens is None or not self.tokens and bool(self.missing_token_days)
 
     def tokens_on(self, day: date) -> int | None:
         if self.tokens is None:
@@ -76,7 +83,7 @@ def _print_text(results: dict[str, Usage], dates: list[date], timezone: ZoneInfo
     print(f"{title} · {dates[0]} to {dates[-1]} ({timezone.key})")
     for provider, result in results.items():
         print(f"\n{_PROVIDERS[provider]}")
-        if result.tokens is None:
+        if result.tokens_unavailable:
             print("Tokens: unavailable")
         else:
             total = sum(result.tokens.values())
@@ -92,7 +99,8 @@ def _print_text(results: dict[str, Usage], dates: list[date], timezone: ZoneInfo
             hours = f"{result.hours[day]:.4f}" if day in result.hours else "n/a"
             print(f"{day.isoformat():<12} {tokens:>16} {hours:>16}")
     if len(results) > 1:
-        missing = [_PROVIDERS[provider] for provider, result in results.items() if result.tokens is None]
+        missing = [_PROVIDERS[provider] for provider, result in results.items()
+                   if result.tokens_unavailable]
         if missing:
             print(f"\nCombined tokens: unavailable (no token counts for {', '.join(missing)})")
         else:
@@ -131,7 +139,8 @@ def _muse_usage(roots: list[Path] | None, timezone: ZoneInfo, start: date, end: 
     if (missing and not tokens) or (skipped and not scan.tokens):
         print(f"error: no Muse Code tokens read; skipped {skipped_in_report} unreadable, unsupported, or incomplete "
               "inputs or records", file=sys.stderr)
-        return Usage(None, hours), True
+        # Dates without records are a known zero, unless something was skipped and no token count was read.
+        return Usage(None if skipped and not scan.tokens else tokens, hours, set(missing)), True
     if skipped_in_report:
         print(f"warning: skipped {skipped_in_report} unreadable, unsupported, or incomplete Muse Code inputs or records; "
               "Muse Code totals are partial", file=sys.stderr)
@@ -168,7 +177,7 @@ def main(argv: list[str], *, combined: bool = False) -> int:
         print("error: --muse-sessions-dir requires Muse Code in the report", file=sys.stderr)
         return 2
     for root in muse_roots or ():
-        if not root.is_dir():
+        if not os.path.isdir(root):
             print(f"error: Muse Code sessions directory does not exist: {root}", file=sys.stderr)
             return 2
     timezone = _resolve_timezone(args.timezone, sys.stderr)

@@ -57,6 +57,7 @@ Public `--share` output supports Codex, Claude Code, and combined totals. Histor
 For four machines, run this export on each machine with a distinct label and filename:
 
 ```bash
+mkdir -p reports
 agent-hours --provider all --export reports/machine1.agent-hours-private.json --label machine1
 ```
 

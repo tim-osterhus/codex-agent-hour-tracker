@@ -79,7 +79,7 @@ function assertIdentity(githubId, login) {
     typeof login !== "string" ||
     login.length === 0 ||
     login.length > MAX_GITHUB_LOGIN ||
-    !/^[A-Za-z0-9-]+$/.test(login)
+    !/^[A-Za-z0-9_-]+$/.test(login) // managed users have name_shortcode
   ) {
     throw new AuthError("oauth_failed", 502);
   }
@@ -262,9 +262,26 @@ async function boundedJson(response, maxBytes) {
   }
 }
 
+function returnHeaders(config) {
+  const headers = new Headers({
+    Location: `${config.origin}/community/`,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+  });
+  headers.append("Set-Cookie", clearCookie(OAUTH_COOKIE));
+  return headers;
+}
+
 export async function finishGitHubLogin(env, request, { now = Date.now(), fetchImpl = globalThis.fetch } = {}) {
   const config = getSubmissionConfig(env);
   if (!config.configured) throw new AuthError("community_unavailable", 503);
+  if (new URL(request.url).searchParams.get("error") === "access_denied") {
+    // The user chose Cancel at GitHub. Nothing is signed in.
+    return new Response(null, { status: 302, headers: returnHeaders(config) });
+  }
   const nowMs = assertClock(now);
   const { code, verifier } = await consumeState(env.COMMUNITY_DB, request, nowMs);
   const callback = `${config.origin}/api/community/auth/callback`;
@@ -313,15 +330,7 @@ export async function finishGitHubLogin(env, request, { now = Date.now(), fetchI
     login: identity.login,
     now: nowMs,
   });
-  const headers = new Headers({
-    Location: `${config.origin}/community/`,
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
-    "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-  });
-  headers.append("Set-Cookie", clearCookie(OAUTH_COOKIE));
+  const headers = returnHeaders(config);
   headers.append("Set-Cookie", sessionCookie(created.token, created.expiresAt, nowMs));
   return new Response(null, { status: 302, headers });
 }

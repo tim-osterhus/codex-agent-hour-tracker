@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -108,7 +109,7 @@ def collect_archive(
 
     for provider, roots in (("codex", paths), ("claude", claude_paths or [])):
         seen_files: set[Path] = set()
-        for session_file in _iter_session_files(roots, path_diagnostics):
+        for root, session_file in _iter_session_files(roots, path_diagnostics):
             session_file = prefer_plain_session(session_file)
             identity = session_file.absolute()
             if identity in seen_files:
@@ -125,7 +126,7 @@ def collect_archive(
             else:
                 from .claude_scanner import _scan_file as scan_claude_file
 
-                observations = scan_claude_file(session_file, scan_diagnostics)
+                observations = scan_claude_file(session_file, scan_diagnostics, root)
             for source_kind, parsed_turn in observations:
                 turn_digest = _turn_id_digest(parsed_turn.turn_id)
                 key = (provider, source_kind, turn_digest)
@@ -243,11 +244,13 @@ def write_archive(archive: dict, path: Path) -> None:
 
     normalized = _validate_archive(archive)
     descriptor = -1
+    created = False
     try:
         open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         if hasattr(os, "O_NOFOLLOW"):
             open_flags |= os.O_NOFOLLOW
         descriptor = os.open(path, open_flags, 0o600)
+        created = True
         with os.fdopen(
             descriptor, "w", encoding="utf-8", newline="\n"
         ) as handle:
@@ -261,8 +264,13 @@ def write_archive(archive: dict, path: Path) -> None:
                 separators=(",", ":"),
             )
             handle.write("\n")
-    except OSError:
-        raise ArchiveError("unable to write archive") from None
+    except BaseException as error:  # An interrupted export must not look finished.
+        if created:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+        if isinstance(error, OSError):
+            raise ArchiveError("unable to write archive") from None
+        raise
     finally:
         if descriptor != -1:
             os.close(descriptor)
@@ -270,7 +278,9 @@ def write_archive(archive: dict, path: Path) -> None:
 
 def _iter_session_files(
     paths: list[Path], diagnostics: dict[str, int]
-) -> Iterator[Path]:
+) -> Iterator[tuple[Path | None, Path]]:
+    """Yield each session file with the folder it was found under, if any."""
+
     try:
         candidates = sorted((Path(path) for path in paths), key=str)
     except (TypeError, ValueError):
@@ -279,10 +289,11 @@ def _iter_session_files(
     for candidate in candidates:
         try:
             if candidate.is_dir():
-                yield from _walk_session_directory(candidate, diagnostics)
+                for session_file in _walk_session_directory(candidate, diagnostics):
+                    yield candidate, session_file
             elif candidate.is_file():
                 if is_session_file(candidate):
-                    yield candidate
+                    yield None, candidate
                 else:
                     diagnostics["unsupported_paths"] += 1
             else:
@@ -538,7 +549,9 @@ def _validate_label(value: object, *, allow_empty: bool) -> None:
         _invalid("archive label is too long")
     if any(
         ord(character) < 0x20
-        or ord(character) == 0x7F
+        or 0x7F <= ord(character) <= 0x9F
+        or 0x202A <= ord(character) <= 0x202E  # text direction overrides
+        or 0x2066 <= ord(character) <= 0x2069
         or 0xD800 <= ord(character) <= 0xDFFF
         for character in value
     ):

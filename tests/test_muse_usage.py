@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -11,7 +12,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from agent_hour_tracker.cli import main
-from agent_hour_tracker.muse_usage import scan_muse
+from agent_hour_tracker.muse_usage import _default_roots, scan_muse
 
 _DAY = date(2026, 11, 18)
 
@@ -65,6 +66,38 @@ class MuseUsageTests(unittest.TestCase):
         log.parent.mkdir(parents=True)
         log.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
         return log
+
+    def test_damaged_records_are_counted_wherever_they_are_cut(self):
+        line = json.dumps(_model("2026-11-18T10:00:00Z", "run", "source", tokens={"total_tokens": 5}, duration=1000))
+        log = self._log("one", [])
+        for cut in (1, 60, len(line) // 2, len(line) - 1):
+            with self.subTest(cut=cut):
+                log.write_text(line[:cut] + "\n", encoding="utf-8")
+                self.assertEqual(scan_muse([self.root], ZoneInfo("UTC")).unreadable, 1)
+        for kind in ("started", "terminal"):
+            effect = json.dumps(_effect("2026-11-18T10:00:00Z", "run", "effect", kind))
+            for cut in range(1, len(effect)):
+                if cut == effect.index("}") + 1:
+                    continue  # Looks like a whole record of a kind this report does not use.
+                with self.subTest(kind=kind, cut=cut):
+                    log.write_text(effect[:cut] + "\n", encoding="utf-8")
+                    self.assertEqual(scan_muse([self.root], ZoneInfo("UTC")).unreadable, 1)
+        log.write_text(line.replace('"payload_type"', '"payload_type'), encoding="utf-8")
+        self.assertEqual(scan_muse([self.root], ZoneInfo("UTC")).unreadable, 1)
+
+    def test_unusable_duration_keeps_tokens_and_is_counted(self):
+        self._log("one", [_model("2026-11-18T10:00:00Z", "run", "source", tokens={"total_tokens": 5}, duration=1000.5)])
+        scan = scan_muse([self.root], ZoneInfo("UTC"))
+        self.assertEqual((scan.tokens, scan.hours, scan.unreadable), ({_DAY: 5}, {}, 1))
+
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs POSIX permissions")
+    def test_unreadable_session_folder_is_counted(self):
+        self._log("one", [_model("2026-11-18T10:00:00Z", "run", "source", tokens={"total_tokens": 5})])
+        hidden = self.root / "two"
+        hidden.mkdir(mode=0)
+        self.addCleanup(hidden.chmod, 0o700)
+        scan = scan_muse([self.root], ZoneInfo("UTC"))
+        self.assertEqual((scan.tokens, scan.unreadable), ({_DAY: 5}, 1))
 
     def _report(self, start=_DAY, end=_DAY, output_format="text"):
         out, err = io.StringIO(), io.StringIO()
@@ -150,6 +183,12 @@ class MuseUsageTests(unittest.TestCase):
         self.assertEqual((status, err), (0, ""))
         self.assertIn("Tokens: 0 total", out)
 
+        status, out, _ = self._report(day_before, _DAY, "csv")
+        self.assertEqual(status, 1)
+        self.assertEqual([row["muse_tokens"] for row in csv.DictReader(io.StringIO(out))], ["0", ""])
+        status, out, _ = self._report(day_before, _DAY)
+        self.assertIn("Tokens: unavailable", out)
+
     def test_missing_tokens_are_scoped_to_the_requested_completion_dates(self):
         day_before = date(2026, 11, 17)
         missing = _model("2026-11-18T08:30:00Z", "run", "missing", duration=1_800_000)
@@ -210,3 +249,19 @@ class MuseUsageTests(unittest.TestCase):
         self.assertEqual(result.hours, {})
         self.assertEqual(result.missing_tokens, {_DAY: 1})
         self.assertEqual((result.unreadable, result.unsupported), (2, 1))
+
+    def test_one_link_loop_does_not_hide_the_other_sessions(self):
+        loop = self.root / "a"
+        loop.mkdir()
+        try:
+            (loop / "session.jsonl").symlink_to("session.jsonl")
+        except OSError:
+            self.skipTest("needs symbolic links")
+        self._log("b", [_model("2026-11-18T10:00:00Z", "run", "source", tokens={"total_tokens": 5})])
+        scan = scan_muse([self.root], ZoneInfo("UTC"))
+        self.assertEqual((scan.tokens, scan.unreadable), ({_DAY: 5}, 1))
+
+    def test_same_default_root_is_read_once(self):
+        with patch.dict("os.environ", {"HOME": str(self.root), "USERPROFILE": str(self.root),
+                                       "XDG_DATA_HOME": str(self.root / ".local" / "share")}):
+            self.assertEqual(len(_default_roots()), 1)

@@ -13,6 +13,7 @@ from typing import BinaryIO
 from zoneinfo import ZoneInfo
 
 from .scanner import _skip_json_value, _skip_whitespace, _top_level_object_field_start, _top_level_string_field
+from .session_io import walk_files
 
 _MAX_RECORD = 8 * 1024 * 1024
 _MICROSECOND = 1_000_000
@@ -55,21 +56,25 @@ def scan_muse(roots: list[Path] | None, timezone: ZoneInfo) -> MuseUsage:
     models: dict[Identity, _ModelCall] = {}
     tools: dict[Identity, Interval] = {}
     seen: set[Path] = set()
+
+    def skipped() -> None:
+        result.unreadable += 1
+
     for root in _default_roots() if roots is None else roots:
         try:
-            paths = [root] if root.is_file() else root.rglob("session.jsonl")
+            paths = [root] if os.path.isfile(root) else walk_files(root, "session.jsonl".__eq__, skipped)
             for path in paths:
-                resolved = path.resolve()
-                if resolved in seen:
-                    continue
-                seen.add(resolved)
                 try:
+                    resolved = path.resolve()
+                    if resolved in seen:
+                        continue
+                    seen.add(resolved)
                     with resolved.open("rb") as log:
                         _scan_file(log, models, tools, result)
                         result.files_scanned += 1
-                except OSError:
+                except (OSError, RuntimeError):  # A link loop is a RuntimeError before Python 3.13.
                     result.unreadable += 1
-        except (OSError, RuntimeError):
+        except OSError:
             result.unreadable += 1
 
     work_by_run: dict[bytes, list[Interval]] = defaultdict(list)
@@ -105,7 +110,8 @@ def scan_muse(roots: list[Path] | None, timezone: ZoneInfo) -> MuseUsage:
 def _default_roots() -> list[Path]:
     default = Path.home() / ".local" / "share" / "muse" / "sessions"
     xdg_data = os.environ.get("XDG_DATA_HOME")
-    return [Path(xdg_data).expanduser() / "muse" / "sessions", default] if xdg_data else [default]
+    configured = [Path(xdg_data).expanduser() / "muse" / "sessions"] if xdg_data else []
+    return list(dict.fromkeys([*configured, default]))
 
 
 def _records(log: BinaryIO) -> Iterator[bytes | None]:
@@ -135,12 +141,18 @@ def _scan_file(
             result.unreadable += 1
             continue
         if not any(marker in line for marker in _MARKERS):
-            if line.strip() and not line.lstrip().startswith(b"{"):
+            record = line.strip()
+            if record and not (record.startswith(b"{") and record.endswith(b"}")):
                 result.unreadable += 1
             continue
         kind = _string(line, b"payload_type")
         if kind in _LIFECYCLE:
             open_effects.clear()
+        end = _skip_json_value(line, 0)
+        if kind is None or end is None or _skip_whitespace(line, end) != len(line):
+            result.unreadable += 1
+            continue
+        if kind in _LIFECYCLE:
             continue
         payload = _field(line, b"payload")
         if kind == b"runtime.session" and payload is not None and _string(line, b"kind", payload) == b"run":
@@ -151,10 +163,9 @@ def _scan_file(
             event = _field(line, b"record", payload)
         else:
             continue
-        end = _skip_json_value(line, 0)
         stamp = _stamp(line)
         run = _string(line, b"run_id", payload)
-        if end is None or _skip_whitespace(line, end) != len(line) or not (event and run and stamp):
+        if not (event and run and stamp):
             result.unreadable += 1
             continue
         if _number(line, b"schema_version") != 1 or _number(line, b"payload_schema_version") != 1:
@@ -166,6 +177,9 @@ def _scan_file(
                 result.unreadable += 1
                 continue
             call = _model_call(line, event, stamp)
+            duration = _field(line, b"duration_ms", event)
+            if call.duration_ms is None and duration is not None and not line.startswith(b"null", duration):
+                result.unreadable += 1
             key = run, source
             previous = models.get(key)
             if previous is None or call.end < previous.end:

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Scan sessions faster by matching JSON strings with a compiled pattern instead of a per-byte loop. Accepted input, results and diagnostics are unchanged.
+- Report why an account-usage export failed when the Codex server exits early on macOS, instead of a generic local error.
+- Read closed Antigravity databases without leaving SQLite `-wal` and `-shm` files beside them.
+- Attribute each Antigravity interval to its own start date when it touches earlier work, instead of the first interval's date.
+- Count unreadable folders, damaged records and unusable durations in Antigravity and Muse Code reports, so partial totals carry a warning. Unreadable data roots and link loops no longer stop the report, and one damaged interval no longer discards the other interval in its record.
+- Count unreadable session folders in Codex-only reports, and show open errors after `--export`.
+- Include Claude main sessions when a folder above the scanned one is named `subagents`.
+- Skip and count a turn with an impossible start time instead of refusing the whole export.
+- Remove the partial file when `--export` or an account-usage export fails, for example on a full disk or after Ctrl-C.
+- Show zero Muse Code tokens for dates without records when other dates in the report lack token counts, instead of marking every date unavailable. If records were skipped and no token count was read at all, every date stays unavailable.
+- Print reports whose labels or paths the terminal's encoding lacks, and reject labels with C1 control or text-direction override characters.
+- Run a version-manager `codex` shim under its own name in `account-usage`, and keep the real error when the Codex server closes early.
+- Website (not deployed): one unreadable score no longer hides the community list, managed GitHub users can sign in, scores show the owner's current login, and cancelling at GitHub returns to the page. After a post or delete, every list is read fresh in that page. Retrying a post that was since deleted or replaced says so instead of calling it public.
+
 ## 0.4.0
 
 - Add `agent-hours usage` for private daily token and measured-hours reports for Antigravity and Muse Code. Read retained local journals for Muse Code and show available results when a provider's data is missing.

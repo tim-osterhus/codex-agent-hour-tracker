@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import sys
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from .session_io import (
     is_session_file,
     open_session,
     prefer_plain_session,
+    walk_files,
 )
 
 __all__ = [
@@ -29,6 +31,8 @@ __all__ = [
 _MISSING = object()
 _SOURCE_FINGERPRINT_LENGTH = 16
 _MAX_EVENT_GAP_SECONDS = 1_800.0
+# The last start that every timezone can still show as a calendar date.
+_MAX_TIMESTAMP = 253_402_128_000.0
 _MAX_TURN_ID_BYTES = 256
 _MAX_NUMERIC_BYTES = 64
 _MAX_SOURCE_BYTES = 256
@@ -47,6 +51,36 @@ _TIMESTAMP_PREFIX = re.compile(
     rb'^\s*\{\s*"timestamp"\s*:\s*"([^"\\]*)"(?=\s*[,}])'
 )
 _TASK_EVENT_TYPES_BYTES = frozenset((b"task_started", b"task_complete"))
+_JSON_PLAIN = rb"[\x20\x21\x23-\x5b\x5d-\x7f]*+"
+_JSON_ENCODED = (
+    rb'(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})'
+    rb"|[\xc2-\xdf][\x80-\xbf]"
+    rb"|\xe0[\xa0-\xbf][\x80-\xbf]"
+    rb"|[\xe1-\xec\xee\xef][\x80-\xbf]{2}"
+    rb"|\xed[\x80-\x9f][\x80-\xbf]"
+    rb"|\xf0[\x90-\xbf][\x80-\xbf]{2}"
+    rb"|[\xf1-\xf3][\x80-\xbf]{3}"
+    rb"|\xf4[\x80-\x8f][\x80-\xbf]{2})"
+)
+
+
+def _json_string_pattern(*, possessive: bool) -> re.Pattern[bytes]:
+    """Match one whole JSON string of plain ASCII, escapes and valid UTF-8.
+
+    Possessive repeats keep long transcript strings linear and backtrack-free.
+    The plain run is outside the alternation because PyPy misreads a repeat
+    nested there. The outer repeat may be an ordinary one, which is as strict
+    and still linear but needs memory for every escape or non-ASCII character.
+    """
+
+    repeat = rb"*+" if possessive else rb"*"
+    return re.compile(
+        rb'"' + _JSON_PLAIN + rb"(?:" + _JSON_ENCODED + _JSON_PLAIN + rb")" + repeat + rb'"'
+    )
+
+
+# CPython before 3.11.5 keeps the bytes of a failed possessive pass (gh-106052).
+_JSON_STRING = _json_string_pattern(possessive=sys.version_info >= (3, 11, 5))
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,10 +135,14 @@ def scan_sessions(sessions_dir: Path) -> ScanResult:
     best_turns: dict[object, _ParsedTurn] = {}
     best_root_turns: dict[object, _ParsedTurn] = {}
 
+    def unreadable() -> None:
+        diagnostics.traversal_errors += 1
+
     session_files = {
         prefer_plain_session(path)
-        for path in sessions_dir.rglob("*")
-        if is_session_file(path)
+        for path in walk_files(
+            sessions_dir, lambda name: is_session_file(Path(name)), unreadable
+        )
     }
     for session_file in sorted(session_files):
         diagnostics.files_scanned += 1
@@ -514,67 +552,8 @@ def _skip_whitespace(raw_line: bytes, cursor: int) -> int:
 def _skip_json_string(raw_line: bytes, cursor: int) -> int | None:
     """Find a valid JSON string's end without copying its contents."""
 
-    if cursor >= len(raw_line) or raw_line[cursor] != ord('"'):
-        return None
-    cursor += 1
-    while cursor < len(raw_line):
-        byte = raw_line[cursor]
-        if byte == ord('"'):
-            return cursor + 1
-        if byte == ord("\\"):
-            cursor += 1
-            if cursor >= len(raw_line):
-                return None
-            escaped = raw_line[cursor]
-            if escaped == ord("u"):
-                if cursor + 4 >= len(raw_line):
-                    return None
-                if any(
-                    digit not in b"0123456789abcdefABCDEF"
-                    for digit in raw_line[cursor + 1 : cursor + 5]
-                ):
-                    return None
-                cursor += 5
-            elif escaped in b'"\\/bfnrt':
-                cursor += 1
-            else:
-                return None
-        elif byte < 0x20:
-            return None
-        elif byte >= 0x80:
-            cursor = _skip_utf8_codepoint(raw_line, cursor)
-            if cursor is None:
-                return None
-        else:
-            cursor += 1
-    return None
-
-
-def _skip_utf8_codepoint(raw_line: bytes, cursor: int) -> int | None:
-    first = raw_line[cursor]
-    if 0xC2 <= first <= 0xDF:
-        continuation_count = 1
-    elif 0xE0 <= first <= 0xEF:
-        continuation_count = 2
-    elif 0xF0 <= first <= 0xF4:
-        continuation_count = 3
-    else:
-        return None
-    end = cursor + continuation_count + 1
-    if end > len(raw_line):
-        return None
-    continuation = raw_line[cursor + 1 : end]
-    if any(byte not in range(0x80, 0xC0) for byte in continuation):
-        return None
-    if first == 0xE0 and continuation[0] < 0xA0:
-        return None
-    if first == 0xED and continuation[0] >= 0xA0:
-        return None
-    if first == 0xF0 and continuation[0] < 0x90:
-        return None
-    if first == 0xF4 and continuation[0] >= 0x90:
-        return None
-    return end
+    match = _JSON_STRING.match(raw_line, cursor)
+    return match.end() if match is not None else None
 
 
 def _skip_json_value(
@@ -685,7 +664,9 @@ def _consume_start(
     found_started, started_at = _direct_field(event, "started_at")
     if not found_id or not _hashable_turn_id(turn_id):
         return False
-    valid_started, started_value = _timestamp(started_at if found_started else _MISSING)
+    valid_started, started_value = _timestamp(
+        started_at if found_started else _MISSING, latest=_MAX_TIMESTAMP
+    )
     if not valid_started or started_value is None:
         return False
     starts[turn_id] = _OpenTurn(
@@ -708,7 +689,7 @@ def _consume_completion(
     start_value = open_turn.started_at if open_turn is not None else None
     found_started, started_at = _direct_field(event, "started_at")
     if found_started:
-        valid_started, completion_started = _timestamp(started_at)
+        valid_started, completion_started = _timestamp(started_at, latest=_MAX_TIMESTAMP)
         if not valid_started or completion_started is None:
             if start_value is None:
                 diagnostics.unmatched_completions += 1
@@ -738,7 +719,7 @@ def _valid_completion_metadata(
 ) -> tuple[bool, _ParsedTurn | None]:
     found_started, started_at = _direct_field(event, "started_at")
     if found_started:
-        valid_started, resolved_started = _timestamp(started_at)
+        valid_started, resolved_started = _timestamp(started_at, latest=_MAX_TIMESTAMP)
         if not valid_started or resolved_started is None:
             return False, None
     else:
@@ -783,7 +764,8 @@ def _valid_completion_metadata(
             event_timing_usable=False,
         )
 
-    if completed_value is None:
+    # Here the end time is the only timing there is, so an impossible one cannot be counted.
+    if completed_value is None or completed_value > _MAX_TIMESTAMP:
         return False, None
     duration_value = completed_value - resolved_started
     if not _nonnegative_finite(duration_value):
@@ -857,14 +839,16 @@ def _turn_sort_key(parsed_turn: _ParsedTurn) -> tuple[float, str, str, float]:
     )
 
 
-def _timestamp(value: object) -> tuple[bool, float | None]:
+def _timestamp(
+    value: object, *, latest: float = sys.float_info.max
+) -> tuple[bool, float | None]:
     if not _numeric(value):
         return False, None
     try:
         converted = float(value)
     except (TypeError, ValueError, OverflowError):
         return False, None
-    if not _nonnegative_finite(converted):
+    if not 0 <= converted <= latest:
         return False, None
     return True, converted
 

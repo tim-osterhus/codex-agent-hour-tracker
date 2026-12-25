@@ -19,6 +19,8 @@ let revision = 0,
   widget = null,
   requestId = null,
   posting = false,
+  deleting = new WeakSet(),
+  changed = false,
   intending = false;
 async function api(path, options = {}) {
   const response = await fetch("/api/community/" + path, {
@@ -27,14 +29,18 @@ async function api(path, options = {}) {
   });
   const data = await response.json();
   if (!response.ok)
-    throw new Error(
-      typeof data.message === "string"
-        ? data.message
-        : "That request did not work. Please try again.",
+    throw Object.assign(
+      new Error(
+        typeof data.message === "string"
+          ? data.message
+          : "That request did not work. Please try again.",
+      ),
+      { code: data.error },
     );
   return data;
 }
 function mutation(method, body) {
+  changed = true;
   return {
     method,
     headers: {
@@ -77,6 +83,8 @@ function render() {
     "cancel-post",
   ])
     $(id).disabled = posting;
+  for (const button of $("own-scores").querySelectorAll("button"))
+    button.disabled = posting || deleting.has(button);
   $("draft-review").hidden = !state.shareable;
   $("public-fields").textContent = state.shareable
     ? JSON.stringify(JSON.parse(state.handoff()), null, 2)
@@ -259,21 +267,25 @@ $("post-score").addEventListener("click", async () => {
     clear();
     $("score-json").value = "";
     $("score-file").value = "";
+    $("post-status").textContent = "";
     $("import-status").textContent =
       "Your score is public. You can delete it below.";
-    await Promise.allSettled([loadBoard({ fresh: true }), loadSession()]);
+    await Promise.allSettled([loadBoard(), loadSession()]);
   } catch (error) {
     cancel();
+    const gone = error.code === "request_gone";
+    if (gone) requestId = crypto.randomUUID();
     $("post-status").textContent =
       error.message +
-      " Your local score is still here. Try again to check the same post.";
+      " Your local score is still here. Try again to " +
+      (gone ? "post it again." : "check the same post.");
     await loadSession().catch(() => {});
   } finally {
     posting = false;
     render();
   }
 });
-async function loadBoard({ fresh = false } = {}) {
+async function loadBoard() {
   const current = ++boardRevision;
   $("board-status").textContent = "Loading scores…";
   $("score-table").hidden = true;
@@ -281,12 +293,21 @@ async function loadBoard({ fresh = false } = {}) {
   try {
     const data = await api(
       "scores?scope=" + scope + "&provider=" + provider,
-      fresh ? { cache: "no-store" } : {},
+      // Any board's cached copy may be out of date once this page sent a change.
+      changed ? { cache: "reload" } : {},
     );
     if (current !== boardRevision) return;
     if (!Array.isArray(data.scores)) throw new Error();
+    let hidden = 0;
     for (const row of data.scores.slice(0, 50)) {
-      const score = parseScore(JSON.stringify(row.score));
+      let score;
+      try {
+        score = parseScore(JSON.stringify(row.score));
+      } catch {
+        // For example, a timezone newer than this browser's timezone data.
+        hidden++;
+        continue;
+      }
       if (score.scope !== scope || scoreProvider(score) !== provider) continue;
       const tr = document.createElement("tr");
       for (const value of [
@@ -304,7 +325,11 @@ async function loadBoard({ fresh = false } = {}) {
     }
     const count = $("score-rows").children.length;
     $("score-table").hidden = count === 0;
-    $("board-status").textContent = count ? "" : "No scores in this list yet.";
+    $("board-status").textContent = hidden
+      ? `This browser can’t show ${hidden} of the scores in this list.`
+      : count
+        ? ""
+        : "No scores in this list yet.";
   } catch {
     if (current === boardRevision)
       $("board-status").textContent =
@@ -336,15 +361,24 @@ async function loadSession() {
     button.type = "button";
     button.textContent = `Delete my ${providerLabel(row.score)} ${row.score.scope} score`;
     button.addEventListener("click", async () => {
+      deleting.add(button);
       button.disabled = true;
       try {
         await api("scores", mutation("DELETE", { scope: row.score.scope, provider: scoreProvider(row.score) }));
+        // Reusing the ID of a deleted post would report success without posting.
+        if (
+          requestId &&
+          state.score.scope === row.score.scope &&
+          scoreProvider(state.score) === scoreProvider(row.score)
+        )
+          requestId = crypto.randomUUID();
         $("account-status").textContent =
           "Score deleted. Your post limit stays the same.";
-        await Promise.all([loadSession(), loadBoard({ fresh: true })]);
+        await Promise.all([loadSession(), loadBoard()]);
       } catch (error) {
         $("account-status").textContent = error.message;
-        button.disabled = false;
+        deleting.delete(button);
+        button.disabled = posting;
       }
     });
     item.append(label, button);

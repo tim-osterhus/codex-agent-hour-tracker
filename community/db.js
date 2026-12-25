@@ -37,15 +37,15 @@ function normalizedProvider(provider = "codex") {
 async function requestRow(db, requestId) {
   return db
     .prepare(
-      "SELECT request_id, github_id, scope, score_digest FROM quota_events WHERE request_id = ?",
+      "SELECT request_id, github_id, scope, score_digest, EXISTS (SELECT 1 FROM community_scores WHERE request_id = q.request_id AND github_id = q.github_id) OR EXISTS (SELECT 1 FROM community_provider_scores WHERE request_id = q.request_id AND github_id = q.github_id) AS published FROM quota_events AS q WHERE request_id = ?",
     )
     .bind(requestId)
     .first();
 }
 
-export async function findAcceptedRequest(db, requestId) {
+export async function findAcceptedRequest(db, requestId, expected) {
   if (typeof requestId !== "string" || requestId.length > 128) return null;
-  return requestRow(db, requestId);
+  return requestResult(await requestRow(db, requestId), expected);
 }
 
 function requestResult(existing, { githubId, scope, digest }) {
@@ -57,7 +57,8 @@ function requestResult(existing, { githubId, scope, digest }) {
   ) {
     return { status: "request_conflict" };
   }
-  return { status: "replayed" };
+  // The ledger outlives the score, which may have been deleted or replaced since.
+  return { status: Number(existing.published) ? "replayed" : "request_gone" };
 }
 
 async function quotaSummary(db, githubId, now) {
@@ -192,7 +193,7 @@ export async function deleteOwnScore(db, { githubId, scope, provider = "codex" }
 export async function getUserScores(db, githubId) {
   const rows = await db
     .prepare(
-      "SELECT login, score_json, updated_at, scope, 'codex' AS provider FROM community_scores WHERE github_id = ? UNION ALL SELECT login, score_json, updated_at, scope, provider FROM community_provider_scores WHERE github_id = ? ORDER BY scope ASC, provider ASC",
+      "SELECT u.login, s.score_json, s.updated_at, s.scope, 'codex' AS provider FROM community_scores AS s JOIN github_users AS u USING (github_id) WHERE s.github_id = ? UNION ALL SELECT u.login, s.score_json, s.updated_at, s.scope, s.provider FROM community_provider_scores AS s JOIN github_users AS u USING (github_id) WHERE s.github_id = ? ORDER BY scope ASC, provider ASC",
     )
     .bind(githubId, githubId)
     .all();
@@ -213,8 +214,8 @@ export async function getPublicScores(db, scope, { now, limit = MAX_BOARD_ROWS, 
   const rows = await db
     .prepare(
       provider === "codex"
-        ? "SELECT login, score_json, updated_at FROM community_scores WHERE scope = ? AND eligible_until > ? ORDER BY agent_hours_per_day DESC, login ASC LIMIT ?"
-        : "SELECT login, score_json, updated_at FROM community_provider_scores WHERE scope = ? AND eligible_until > ? AND provider = ? ORDER BY agent_hours_per_day DESC, login ASC LIMIT ?",
+        ? "SELECT u.login, s.score_json, s.updated_at FROM community_scores AS s JOIN github_users AS u USING (github_id) WHERE s.scope = ? AND s.eligible_until > ? ORDER BY s.agent_hours_per_day DESC, u.login ASC LIMIT ?"
+        : "SELECT u.login, s.score_json, s.updated_at FROM community_provider_scores AS s JOIN github_users AS u USING (github_id) WHERE s.scope = ? AND s.eligible_until > ? AND s.provider = ? ORDER BY s.agent_hours_per_day DESC, u.login ASC LIMIT ?",
     )
     .bind(...[scope, nowMs, ...(provider === "codex" ? [] : [provider]), boundedLimit])
     .all();

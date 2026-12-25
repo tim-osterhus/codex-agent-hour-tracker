@@ -168,6 +168,20 @@ test("successful request replay is idempotent while a different payload conflict
   assert.equal((await quotaForUser(db, USER_ID, NOW)).used, 1);
 });
 
+test("a replay is only confirmed while that post is still public", async () => {
+  for (const [name, value] of [["codex", score()], ["claude", providerScore("claude")]]) {
+    const post = `gone-${name}`;
+    await add(post, value);
+    assert.equal((await add(post, value)).status, "replayed");
+    await deleteOwnScore(db, { githubId: USER_ID, scope: "interactive-only", provider: name });
+    assert.equal((await add(post, value)).status, "request_gone");
+  }
+  await add("gone-first", score("interactive-only", 50));
+  await add("gone-second", score("interactive-only", 51));
+  assert.equal((await add("gone-first", score("interactive-only", 50))).status, "request_gone");
+  assert.equal((await quotaForUser(db, USER_ID, NOW)).used, 4);
+});
+
 test("deleting the current score does not refund the private quota ledger", async () => {
   await add("00000000-0000-4000-8000-000000000301", score());
   await deleteOwnScore(db, { githubId: USER_ID, scope: "interactive-only" });
@@ -257,4 +271,15 @@ test("expand-only migration preserves stored legacy Codex rows and old writer SQ
   assert.equal((await getPublicScores(db, "interactive-only", { now: NOW }))[0].score.metrics.agent_hours_per_day, 103.02);
   assert.equal((await add("new-after-upgrade", providerScore("claude"))).status, "accepted");
   assert.equal((await quotaForUser(db, USER_ID, NOW)).used, 3);
+});
+
+test("scores follow their owner's current GitHub login", async () => {
+  await add("rename-codex", score(), NOW, 77, "old-name");
+  await add("rename-claude", providerScore("claude"), NOW, 77, "old-name");
+  await db.prepare("UPDATE github_users SET login = 'new-name' WHERE github_id = 77").run();
+  for (const provider of ["codex", "claude"]) {
+    const board = await getPublicScores(db, "interactive-only", { now: NOW, provider });
+    assert.deepEqual(board.map(({ login }) => login), ["new-name"], provider);
+  }
+  assert.deepEqual((await getUserScores(db, 77)).map(({ login }) => login), ["new-name", "new-name"]);
 });

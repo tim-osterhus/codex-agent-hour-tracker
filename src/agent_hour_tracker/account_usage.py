@@ -17,6 +17,7 @@ secured POSIX host; direct Windows file output fails closed (ACLs unverified).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import datetime as dt
 from collections import Counter
@@ -53,11 +54,12 @@ def resolve_codex(explicit: str | None) -> str:
         shutil.which('codex'),
     ]
     for candidate in candidates:
-        if candidate and Path(candidate).is_file():
+        if candidate and os.path.isfile(candidate):
             if (Path(candidate).suffix.lower() in ('.cmd', '.bat')
                     or (os.name == 'nt' and Path(candidate).suffix.lower() != '.exe')):
                 raise ExportError('PATH resolves to a Windows shell shim; pass a native codex.exe using --codex.')
-            return str(Path(candidate).resolve())
+            # Version-manager shims choose the program from the name they are run as.
+            return str(Path(candidate).absolute())
     raise ExportError('Codex executable unavailable; pass its path using --codex.')
 
 
@@ -71,8 +73,8 @@ def close_process(process: subprocess.Popen) -> None:
         # this group ID until all group signals are finished.
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        except (ProcessLookupError, PermissionError):
+            pass  # macOS reports EPERM once only the exited leader remains.
     try:
         process.wait(timeout=5)
     except subprocess.TimeoutExpired:
@@ -80,7 +82,8 @@ def close_process(process: subprocess.Popen) -> None:
         process.wait(timeout=5)
     for stream in (process.stdin, process.stdout):
         if stream:
-            stream.close()
+            with contextlib.suppress(OSError):  # unsent input to a dead process
+                stream.close()
 
 
 def unique_json_object(pairs):
@@ -139,7 +142,15 @@ class RpcClient:
             self.process.stdin.write((json.dumps(message) + '\n').encode())
             self.process.stdin.flush()
         except (OSError, ValueError):
-            raise ExportError('App-server connection closed.') from None
+            # The reader knows why the server went away, and may still be reading it.
+            deadline = time.monotonic() + min(self.timeout, 1)
+            while True:
+                try:
+                    item = self.messages.get(timeout=max(0, deadline - time.monotonic()))
+                except queue.Empty:
+                    raise ExportError('App-server connection closed.') from None
+                if isinstance(item, ExportError):
+                    raise item from None
 
     def request(self, method, params=None):
         self.next_id += 1
@@ -279,7 +290,8 @@ def write_export(data, output_dir: Path, label: str):
         return paths
     except BaseException:
         for handle in handles:
-            handle.close()
+            with contextlib.suppress(OSError):  # closing retries the failed write
+                handle.close()
         for path in created:
             path.unlink(missing_ok=True)
         raise
@@ -325,7 +337,7 @@ def main(argv=None):
             'dailyTimezone': None, 'dailyCoverage': 'all buckets returned; retention and lifetime completeness unknown',
         }
         if args.stdout:
-            json.dump(data, sys.stdout, ensure_ascii=False)
+            json.dump(data, sys.stdout)
             sys.stdout.write('\n')
         else:
             write_export(data, args.output_dir, args.label)

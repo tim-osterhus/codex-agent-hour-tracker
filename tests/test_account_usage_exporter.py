@@ -103,6 +103,35 @@ class AccountUsageExporterTests(unittest.TestCase):
         self.assertIsNotNone(client.process.poll())
         self.assertFalse(client.reader.is_alive())
 
+    def test_early_server_exit_reports_its_cause_and_cleans_up(self):
+        client = exporter.RpcClient([sys.executable, '-c', ''], 5)
+        deadline = exporter.time.monotonic() + 5
+        while client.reader.is_alive() and exporter.time.monotonic() < deadline:
+            exporter.time.sleep(.01)
+        exporter.time.sleep(.1)
+        client.close()
+        self.assertEqual(client.process.returncode, 0)
+        self.assertTrue(client.process.stdout.closed)
+        with self.assertRaisesRegex(exporter.ExportError, 'closed'):
+            exporter.read_usage([sys.executable, '-c', ''], 5)
+
+    def test_failed_send_does_not_wait_for_a_server_that_keeps_talking(self):
+        client = exporter.RpcClient([sys.executable, '-c', ''], .3)
+        try:
+            client.reader.join(5)
+            client.process.stdin.close()
+            client.messages = mock.Mock(get=lambda timeout: exporter.time.sleep(min(timeout, .05)) or {} if timeout else self.empty())
+            started = exporter.time.monotonic()
+            with self.assertRaisesRegex(exporter.ExportError, 'connection closed'):
+                client.send({'method': 'initialized'})
+            self.assertLess(exporter.time.monotonic() - started, 2)
+        finally:
+            client.close()
+
+    @staticmethod
+    def empty():
+        raise exporter.queue.Empty
+
     @unittest.skipIf(os.name == 'nt', 'POSIX process-group assertion')
     def test_timeout_cleans_child_group(self):
         fake = self.root / 'child.py'
@@ -332,6 +361,57 @@ class AccountUsageExporterTests(unittest.TestCase):
                 exporter.sanitize_usage({'summary': {'lifetimeTokens': value}})
         with self.assertRaises(exporter.ExportError):
             exporter.write_export({}, self.root / 'out', '../escape')
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX file export')
+    def test_full_disk_leaves_no_partial_export(self):
+        output = self.root / 'full'
+        real = os.fdopen
+
+        class Full(io.StringIO):
+            def close(self):
+                if not self.closed:
+                    super().close()
+                    raise OSError('disk full')
+
+        def fdopen(fd, *args, **kwargs):
+            real(fd, *args, **kwargs).close()
+            return Full()
+
+        with mock.patch.object(exporter.os, 'fdopen', fdopen), self.assertRaises(OSError):
+            exporter.write_export({'dailyUsageBuckets': None}, output, 'account')
+        self.assertEqual(list(output.iterdir()), [])
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX symlink shim')
+    def test_shim_keeps_the_name_it_was_found_under(self):
+        manager = self.root / 'manager'
+        manager.write_text('#!/bin/sh\n')
+        shim = self.root / 'codex'
+        shim.symlink_to(manager)
+        self.assertEqual(exporter.resolve_codex(str(shim)), str(shim))
+
+    def test_closing_a_dead_process_ignores_unsent_input(self):
+        stdin = mock.Mock(close=mock.Mock(side_effect=BrokenPipeError))
+        stdout = mock.Mock()
+        process = mock.Mock(pid=1, stdin=stdin, stdout=stdout)
+        with mock.patch.object(exporter.os, 'killpg', create=True), mock.patch.object(exporter.subprocess, 'run'):
+            exporter.close_process(process)
+        stdout.close.assert_called_once()
+
+    def test_late_request_still_reports_what_the_server_said(self):
+        client = exporter.RpcClient([sys.executable, '-c', 'print("oops")'], 5)
+        self.addCleanup(client.close)
+        client.process.wait(timeout=5)
+        with self.assertRaisesRegex(exporter.ExportError, 'malformed JSON'):
+            for _ in range(3):
+                client.send({'method': 'initialized'})
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX symlink path')
+    def test_explicit_path_through_a_link_keeps_its_meaning(self):
+        (self.root / 'real/v1/x').mkdir(parents=True)
+        (self.root / 'real/v1/bin').mkdir()
+        (self.root / 'real/v1/bin/codex').write_text('#!/bin/sh\n')
+        (self.root / 'link').symlink_to(self.root / 'real/v1/x')
+        self.assertTrue(Path(exporter.resolve_codex(str(self.root / 'link/../bin/codex'))).is_file())
 
 
 if __name__ == '__main__':

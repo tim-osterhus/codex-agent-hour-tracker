@@ -1,5 +1,6 @@
 import json
 import math
+import os
 import tempfile
 import unittest
 from collections import Counter
@@ -1119,6 +1120,57 @@ class ScannerTests(unittest.TestCase):
 
         self.assertEqual(result.turns, [CompletedTurn(1_780_272_000, 30.0)])
         self.assertEqual(skip_calls, 1)
+
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs POSIX permissions")
+    def test_unreadable_folder_is_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            locked = Path(temporary_directory) / "locked"
+            locked.mkdir(mode=0o000)
+            try:
+                result = scan_sessions(Path(temporary_directory))
+            finally:
+                locked.chmod(0o700)
+        self.assertEqual(result.diagnostics.traversal_errors, 1)
+
+    def test_impossible_end_time_does_not_discard_a_timed_turn(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            directory = Path(temporary_directory)
+            self._write_file(directory, "rollout.jsonl", [
+                self._timestamped("2026-11-12T12:00:00Z", {"type": "event_msg", "payload": {
+                    "type": "task_started", "turn_id": "one", "started_at": 1_794_484_800}}),
+                self._timestamped("2026-11-12T12:10:00Z", {"type": "event_msg", "payload": {
+                    "type": "task_complete", "turn_id": "one", "duration_ms": 600_000,
+                    "completed_at": 1_794_485_400_000}}),
+            ])
+            result = scan_sessions(directory)
+        self.assertEqual([turn.duration_seconds for turn in result.turns], [600.0])
+        self.assertEqual(result.diagnostics.malformed_lines, 0)
+
+    def test_impossible_end_time_is_rejected_when_it_is_the_only_timing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            directory = Path(temporary_directory)
+            self._write_file(directory, "rollout.jsonl", [
+                {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "one", "started_at": 1_794_484_800}},
+                {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "one",
+                                                  "completed_at": 1_794_484_860_000}},
+            ])
+            result = scan_sessions(directory)
+        self.assertEqual(list(result.turns), [])
+        self.assertEqual(result.diagnostics.malformed_lines, 1)
+
+    @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs POSIX permissions")
+    def test_folder_that_lists_but_cannot_be_entered_does_not_stop_the_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            directory = Path(temporary_directory)
+            locked = directory / "locked"
+            locked.mkdir()
+            (locked / "a.jsonl.zst").write_bytes(b"")
+            locked.chmod(0o400)
+            try:
+                result = scan_sessions(directory)
+            finally:
+                locked.chmod(0o700)
+        self.assertEqual(result.diagnostics.open_errors, 1)
 
 
 if __name__ == "__main__":

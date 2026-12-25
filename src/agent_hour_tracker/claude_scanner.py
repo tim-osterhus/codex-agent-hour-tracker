@@ -8,13 +8,13 @@ Main-session records do not establish human origin and remain unknown sources.
 
 from __future__ import annotations
 
-import math
 import re
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
 from .scanner import (
+    _MAX_TIMESTAMP,
     CompletedTurn,
     ScanDiagnostics,
     _ParsedTurn,
@@ -111,7 +111,7 @@ def _completion(
     except (ValueError, OverflowError, OSError):
         return None
     started_at = ended_at - duration
-    if not math.isfinite(started_at) or started_at < 0:
+    if not 0 <= started_at <= _MAX_TIMESTAMP:
         return None
     return _ParsedTurn(
         # Forks copy historical records into a different session. Their immutable
@@ -126,7 +126,7 @@ def _completion(
 
 
 def _scan_file(
-    session_file: Path, diagnostics: ScanDiagnostics
+    session_file: Path, diagnostics: ScanDiagnostics, root: Path | None = None
 ) -> list[tuple[str, _ParsedTurn]]:
     """Read main timers and exact foreground Agent completion telemetry.
 
@@ -136,8 +136,10 @@ def _scan_file(
     """
     observations: list[tuple[str, _ParsedTurn]] = []
     native_records = 0
+    # Folders above the scan root say nothing about who wrote the transcript.
+    below = session_file.relative_to(root.parent) if root else session_file
     child_transcript = (
-        "subagents" in session_file.parts
+        "subagents" in below.parts
         or session_file.name.startswith("agent-")
         and session_file.name.endswith((".jsonl", ".jsonl.zst"))
     )

@@ -31,7 +31,7 @@ async function page(community = false, options = {}) {
     setTimeout,
     clearTimeout,
     TextEncoder,
-    crypto: { randomUUID: () => "12345678-1234-4123-8123-123456789abc" },
+    crypto: { randomUUID: () => options.uuid?.() ?? "12345678-1234-4123-8123-123456789abc" },
     sessionStorage: {
       setItem: (k, v) => storage.set(k, v),
       getItem: (k) => storage.get(k),
@@ -354,7 +354,7 @@ test("successful posting bypasses cached board responses on its follow-up read",
   await p.tick();
   const reads = p.calls.filter((call) => call.url.includes("?scope="));
   assert.equal(reads.length, 2);
-  assert.equal(reads[1].cache, "no-store");
+  assert.equal(reads[1].cache, "reload");
 });
 test("successful deletion bypasses cached board responses on its follow-up read", async () => {
   const p = await page(true, {
@@ -371,7 +371,7 @@ test("successful deletion bypasses cached board responses on its follow-up read"
   assert.equal(p.calls.filter((call) => call.method === "DELETE").length, 1);
   const reads = p.calls.filter((call) => call.url.includes("?scope="));
   assert.equal(reads.length, 2);
-  assert.equal(reads[1].cache, "no-store");
+  assert.equal(reads[1].cache, "reload");
 });
 
 const publicV2 = (provider) => ({ ...structuredClone(score.EXAMPLE), schema_version: 2, tracker_version: "0.3.0", provider });
@@ -439,4 +439,124 @@ test("timing explanation distinguishes Codex estimates from Claude native durati
   assert.match(copy, /Claude uses native main-session duration records and completed foreground-agent duration summaries, without the Codex gap cap/);
   assert.match(copy, /Missing Claude timing and untimed async launches contribute no runtime/);
   assert.doesNotMatch(copy, /Claude timing is estimated from transcript events/);
+});
+
+test("one score this browser cannot read does not hide the others", async () => {
+  const unknown = structuredClone(score.EXAMPLE);
+  unknown.window.timezone = "America/Newer_Than_This_Browser";
+  const p = await page(true, {
+    rows: ["alice", "bob", "carol"].map((login) => ({
+      login,
+      score: login === "bob" ? unknown : score.EXAMPLE,
+      updated_at: "2026-09-09T00:00:00Z",
+    })),
+  });
+  assert.equal(p.$("score-table").hidden, false);
+  assert.match(p.$("score-rows").textContent, /alice.*carol/s);
+  assert.doesNotMatch(p.$("score-rows").textContent, /bob/);
+  assert.match(p.$("board-status").textContent, /can’t show 1 of the scores/);
+});
+
+test("a finished post leaves no Posting status for the next score", async () => {
+  const p = await page(true, { draft: score.EXAMPLE });
+  p.fire("intend-post");
+  await p.tick();
+  p.context.challenge.callback("token");
+  p.fire("post-score");
+  await p.tick();
+  assert.match(p.$("import-status").textContent, /Your score is public/);
+  assert.equal(p.$("post-status").textContent, "");
+});
+
+test("a delete in progress keeps its button disabled when the page redraws", async () => {
+  const p = await page(true, { ownScores: [{ login: "tester", score: score.EXAMPLE, updated_at: "2026-09-09T00:00:00Z" }] });
+  const button = p.$("own-scores").querySelector("button");
+  button.click();
+  p.fire("clear-draft");
+  assert.equal(button.disabled, true);
+  await p.tick();
+  assert.equal(p.calls.filter((call) => call.method === "DELETE").length, 1);
+});
+
+test("deleting a score only renews the request ID of a draft for that same board", async () => {
+  for (const [provider, renewed] of [["codex", true], ["claude", false]]) {
+    let next = 0;
+    const p = await page(true, {
+      draft: score.EXAMPLE,
+      uuid: () => `id-${++next}`,
+      postResponse: () => {
+        throw new Error("network failed");
+      },
+      ownScores: [{ login: "tester", score: provider === "codex" ? score.EXAMPLE : publicV2(provider), updated_at: "2026-09-09T00:00:00Z" }],
+    });
+    const post = async () => {
+      p.fire("intend-post");
+      await p.tick();
+      p.context.challenge.callback("token");
+      p.fire("post-score");
+      await p.tick();
+    };
+    await post();
+    p.$("own-scores").querySelector("button").click();
+    await p.tick();
+    await post();
+    const [first, second] = p.calls.filter((c) => c.method === "POST").map((c) => JSON.parse(c.body).request_id);
+    assert.equal(first !== second, renewed, provider);
+  }
+});
+
+test("after a change every board is read fresh, even if the reply was lost", async () => {
+  for (const postResponse of [undefined, () => { throw new Error("network failed"); }]) {
+    const p = await page(true, { draft: score.EXAMPLE, postResponse });
+    p.fire("board-claude");
+    p.fire("intend-post");
+    await p.tick();
+    p.context.challenge.callback("token");
+    p.fire("post-score");
+    await p.tick();
+    for (const id of ["board-codex", "board-claude", "including-exec"]) {
+      p.fire(id);
+      await p.tick();
+      assert.equal(p.calls.filter((call) => call.url.includes("?scope=")).at(-1).cache, "reload", id);
+    }
+  }
+});
+
+test("a post deleted elsewhere is not called public and gets a new request ID", async () => {
+  let next = 0;
+  const p = await page(true, {
+    draft: score.EXAMPLE,
+    uuid: () => `id-${++next}`,
+    postResponse: () => ({ ok: false, json: async () => ({ error: "request_gone", message: "This post was already deleted or replaced." }) }),
+  });
+  for (let i = 0; i < 2; i++) {
+    p.fire("intend-post");
+    await p.tick();
+    p.context.challenge.callback("token" + i);
+    p.fire("post-score");
+    await p.tick();
+    assert.match(p.$("post-status").textContent, /already deleted or replaced.*Try again to post it again/);
+    assert.doesNotMatch(p.$("import-status").textContent, /is public/);
+  }
+  const ids = p.calls.filter((c) => c.method === "POST").map((c) => JSON.parse(c.body).request_id);
+  assert.notEqual(ids[0], ids[1]);
+});
+
+test("own scores cannot be deleted while a post is in flight", async () => {
+  let release;
+  const p = await page(true, {
+    draft: score.EXAMPLE,
+    ownScores: [{ login: "tester", score: score.EXAMPLE, updated_at: "2026-09-09T00:00:00Z" }],
+    postResponse: () => new Promise((resolve) => { release = resolve; }),
+  });
+  p.fire("intend-post");
+  await p.tick();
+  p.context.challenge.callback("token");
+  p.fire("post-score");
+  await p.tick();
+  assert.equal(p.$("own-scores").querySelector("button").disabled, true);
+  release({ ok: true, json: async () => ({ ok: true, quota: { used: 1, remaining: 4, next_slot_at: null } }) });
+  await p.tick();
+  await p.tick();
+  assert.equal(p.$("own-scores").querySelector("button").disabled, false);
 });
