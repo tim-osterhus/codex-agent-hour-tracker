@@ -19,6 +19,7 @@ let revision = 0,
   widget = null,
   requestId = null,
   posting = false,
+  deleting = new WeakSet(),
   changed = false,
   intending = false;
 async function api(path, options = {}) {
@@ -83,7 +84,7 @@ function render() {
   ])
     $(id).disabled = posting;
   for (const button of $("own-scores").querySelectorAll("button"))
-    button.disabled = posting;
+    button.disabled = posting || deleting.has(button);
   $("draft-review").hidden = !state.shareable;
   $("public-fields").textContent = state.shareable
     ? JSON.stringify(JSON.parse(state.handoff()), null, 2)
@@ -360,6 +361,7 @@ async function loadSession() {
     button.type = "button";
     button.textContent = `Delete my ${providerLabel(row.score)} ${row.score.scope} score`;
     button.addEventListener("click", async () => {
+      deleting.add(button);
       button.disabled = true;
       try {
         await api("scores", mutation("DELETE", { scope: row.score.scope, provider: scoreProvider(row.score) }));
@@ -375,7 +377,8 @@ async function loadSession() {
         await Promise.all([loadSession(), loadBoard()]);
       } catch (error) {
         $("account-status").textContent = error.message;
-        button.disabled = false;
+        deleting.delete(button);
+        button.disabled = posting;
       }
     });
     item.append(label, button);

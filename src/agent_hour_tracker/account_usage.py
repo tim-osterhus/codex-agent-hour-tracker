@@ -143,9 +143,10 @@ class RpcClient:
             self.process.stdin.flush()
         except (OSError, ValueError):
             # The reader knows why the server went away, and may still be reading it.
+            deadline = time.monotonic() + min(self.timeout, 1)
             while True:
                 try:
-                    item = self.messages.get(timeout=1)
+                    item = self.messages.get(timeout=max(0, deadline - time.monotonic()))
                 except queue.Empty:
                     raise ExportError('App-server connection closed.') from None
                 if isinstance(item, ExportError):

@@ -1146,6 +1146,18 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual([turn.duration_seconds for turn in result.turns], [600.0])
         self.assertEqual(result.diagnostics.malformed_lines, 0)
 
+    def test_impossible_end_time_is_rejected_when_it_is_the_only_timing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            directory = Path(temporary_directory)
+            self._write_file(directory, "rollout.jsonl", [
+                {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "one", "started_at": 1_794_484_800}},
+                {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "one",
+                                                  "completed_at": 1_794_484_860_000}},
+            ])
+            result = scan_sessions(directory)
+        self.assertEqual(list(result.turns), [])
+        self.assertEqual(result.diagnostics.malformed_lines, 1)
+
     @unittest.skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs POSIX permissions")
     def test_folder_that_lists_but_cannot_be_entered_does_not_stop_the_scan(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

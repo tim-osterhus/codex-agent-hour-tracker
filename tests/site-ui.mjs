@@ -468,6 +468,16 @@ test("a finished post leaves no Posting status for the next score", async () => 
   assert.equal(p.$("post-status").textContent, "");
 });
 
+test("a delete in progress keeps its button disabled when the page redraws", async () => {
+  const p = await page(true, { ownScores: [{ login: "tester", score: score.EXAMPLE, updated_at: "2026-09-09T00:00:00Z" }] });
+  const button = p.$("own-scores").querySelector("button");
+  button.click();
+  p.fire("clear-draft");
+  assert.equal(button.disabled, true);
+  await p.tick();
+  assert.equal(p.calls.filter((call) => call.method === "DELETE").length, 1);
+});
+
 test("deleting a score only renews the request ID of a draft for that same board", async () => {
   for (const [provider, renewed] of [["codex", true], ["claude", false]]) {
     let next = 0;

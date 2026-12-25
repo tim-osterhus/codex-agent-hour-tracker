@@ -115,6 +115,23 @@ class AccountUsageExporterTests(unittest.TestCase):
         with self.assertRaisesRegex(exporter.ExportError, 'closed'):
             exporter.read_usage([sys.executable, '-c', ''], 5)
 
+    def test_failed_send_does_not_wait_for_a_server_that_keeps_talking(self):
+        client = exporter.RpcClient([sys.executable, '-c', ''], .3)
+        try:
+            client.reader.join(5)
+            client.process.stdin.close()
+            client.messages = mock.Mock(get=lambda timeout: exporter.time.sleep(min(timeout, .05)) or {} if timeout else self.empty())
+            started = exporter.time.monotonic()
+            with self.assertRaisesRegex(exporter.ExportError, 'connection closed'):
+                client.send({'method': 'initialized'})
+            self.assertLess(exporter.time.monotonic() - started, 2)
+        finally:
+            client.close()
+
+    @staticmethod
+    def empty():
+        raise exporter.queue.Empty
+
     @unittest.skipIf(os.name == 'nt', 'POSIX process-group assertion')
     def test_timeout_cleans_child_group(self):
         fake = self.root / 'child.py'

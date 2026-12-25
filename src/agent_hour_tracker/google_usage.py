@@ -139,7 +139,7 @@ def _muse_usage(roots: list[Path] | None, timezone: ZoneInfo, start: date, end: 
     if (missing and not tokens) or (skipped and not scan.tokens):
         print(f"error: no Muse Code tokens read; skipped {skipped_in_report} unreadable, unsupported, or incomplete "
               "inputs or records", file=sys.stderr)
-        # Dates without records are a known zero unless whole inputs were skipped.
+        # Dates without records are a known zero, unless something was skipped and no token count was read.
         return Usage(None if skipped and not scan.tokens else tokens, hours, set(missing)), True
     if skipped_in_report:
         print(f"warning: skipped {skipped_in_report} unreadable, unsupported, or incomplete Muse Code inputs or records; "

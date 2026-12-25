@@ -764,7 +764,8 @@ def _valid_completion_metadata(
             event_timing_usable=False,
         )
 
-    if completed_value is None:
+    # Here the end time is the only timing there is, so an impossible one cannot be counted.
+    if completed_value is None or completed_value > _MAX_TIMESTAMP:
         return False, None
     duration_value = completed_value - resolved_started
     if not _nonnegative_finite(duration_value):
