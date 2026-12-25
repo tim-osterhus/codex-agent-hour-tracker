@@ -59,7 +59,7 @@ def resolve_codex(explicit: str | None) -> str:
                     or (os.name == 'nt' and Path(candidate).suffix.lower() != '.exe')):
                 raise ExportError('PATH resolves to a Windows shell shim; pass a native codex.exe using --codex.')
             # Version-manager shims choose the program from the name they are run as.
-            return os.path.abspath(candidate)
+            return str(Path(candidate).absolute())
     raise ExportError('Codex executable unavailable; pass its path using --codex.')
 
 
@@ -142,7 +142,14 @@ class RpcClient:
             self.process.stdin.write((json.dumps(message) + '\n').encode())
             self.process.stdin.flush()
         except (OSError, ValueError):
-            raise ExportError('App-server connection closed.') from None
+            # The reader knows why the server went away, and may still be reading it.
+            while True:
+                try:
+                    item = self.messages.get(timeout=1)
+                except queue.Empty:
+                    raise ExportError('App-server connection closed.') from None
+                if isinstance(item, ExportError):
+                    raise item from None
 
     def request(self, method, params=None):
         self.next_id += 1

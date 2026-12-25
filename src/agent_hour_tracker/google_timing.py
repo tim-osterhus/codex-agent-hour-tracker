@@ -93,8 +93,11 @@ def _antigravity_db(path: Path, result: Timing) -> None:
     # payload, error details, prompts, and results are in other columns.
     # A read-only open of a WAL database still creates -wal and -shm files beside it.
     # Without a WAL there is nothing newer to read, so immutable avoids that write.
+    # Other journal modes need the normal open, which sees locks and crash recovery.
+    with path.open("rb") as file:
+        wal_mode = file.read(20)[18:] == b"\x02\x02"
     wal = path.with_name(path.name + "-wal")
-    options = "?mode=ro" if wal.exists() else "?mode=ro&immutable=1"
+    options = "?mode=ro&immutable=1" if wal_mode and not wal.exists() else "?mode=ro"
     con = sqlite3.connect(path.as_uri() + options, uri=True, timeout=1.0)
     try:
         con.execute("PRAGMA trusted_schema=OFF")
@@ -122,11 +125,17 @@ def _antigravity_db(path: Path, result: Timing) -> None:
                 metadata = _proto_fields(memoryview(blob), {1, 7, 8, 9, 32})
                 # Generation starts at creation and ends when generation
                 # finishes. For execution steps use their explicit start/end.
-                if 9 in metadata:
-                    result.add(key, _stamp(metadata.get(1)), _stamp(metadata.get(7)))
-                result.add(key, _stamp(metadata.get(32)), _stamp(metadata.get(8)))
+                intervals = [(1, 7), (32, 8)] if 9 in metadata else [(32, 8)]
             except ValueError:
                 result.unreadable += 1
+                continue
+            damaged = False
+            for start, end in intervals:
+                try:
+                    result.add(key, _stamp(metadata.get(start)), _stamp(metadata.get(end)))
+                except ValueError:
+                    damaged = True
+            result.unreadable += damaged
     finally:
         con.close()
 

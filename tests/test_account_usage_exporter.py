@@ -380,6 +380,22 @@ class AccountUsageExporterTests(unittest.TestCase):
             exporter.close_process(process)
         stdout.close.assert_called_once()
 
+    def test_late_request_still_reports_what_the_server_said(self):
+        client = exporter.RpcClient([sys.executable, '-c', 'print("oops")'], 5)
+        self.addCleanup(client.close)
+        client.process.wait(timeout=5)
+        with self.assertRaisesRegex(exporter.ExportError, 'malformed JSON'):
+            for _ in range(3):
+                client.send({'method': 'initialized'})
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX symlink path')
+    def test_explicit_path_through_a_link_keeps_its_meaning(self):
+        (self.root / 'real/v1/x').mkdir(parents=True)
+        (self.root / 'real/v1/bin').mkdir()
+        (self.root / 'real/v1/bin/codex').write_text('#!/bin/sh\n')
+        (self.root / 'link').symlink_to(self.root / 'real/v1/x')
+        self.assertTrue(Path(exporter.resolve_codex(str(self.root / 'link/../bin/codex'))).is_file())
+
 
 if __name__ == '__main__':
     unittest.main()

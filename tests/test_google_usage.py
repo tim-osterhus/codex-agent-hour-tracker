@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -77,12 +78,14 @@ class GoogleUsageTests(unittest.TestCase):
         with patch.dict("os.environ", {"ANTIGRAVITY_DATA_DIR": str(root)}):
             return antigravity_timing()
 
+    @unittest.skipIf(sys.implementation.name == "pypy", "PyPy leaves its own WAL files open")
     def test_reading_a_wal_database_leaves_no_files_behind(self):
         with TemporaryDirectory() as folder:
             timing = self._timing(Path(folder), [field(32, stamp(0)) + field(8, stamp(60))], wal=True)
             self.assertEqual([p.name for p in (Path(folder) / "conversations").iterdir()], ["a.db"])
         self.assertEqual((timing.daily_hours(_UTC), timing.unreadable), ({_DAY: 60 / 3600}, 0))
 
+    @unittest.skipIf(sys.implementation.name == "pypy", "PyPy leaves its own WAL files open")
     def test_uncheckpointed_wal_rows_are_read(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -103,6 +106,33 @@ class GoogleUsageTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             timing = self._timing(Path(folder), records)
         self.assertEqual(timing.daily_hours(_UTC), {_DAY: 120 / 3600, date(2026, 11, 24): 1.0})
+
+    def test_uncommitted_rollback_journal_rows_are_not_reported(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            live, crashed = root / "live", root / "crashed"
+            live.mkdir(), crashed.mkdir()
+            with closing(sqlite3.connect(live / "a.db", isolation_level=None)) as db:
+                db.execute("PRAGMA cache_size=1")
+                db.execute("CREATE TABLE steps(metadata BLOB)")
+                db.execute("INSERT INTO steps VALUES (?)", (field(32, stamp(0)) + field(8, stamp(3600)),))
+                db.execute("BEGIN")
+                db.execute("UPDATE steps SET metadata = ?", (field(32, stamp(0)) + field(8, stamp(18000)),))
+                db.execute("CREATE TABLE filler AS WITH RECURSIVE n(i) AS "
+                           "(SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) SELECT zeroblob(3000) AS b FROM n")
+                for file in live.iterdir():
+                    shutil.copy(file, crashed)
+                for source in (live, crashed):
+                    with self.subTest(source=source.name), patch.dict("os.environ", {"ANTIGRAVITY_DATA_DIR": str(source)}):
+                        timing = antigravity_timing()
+                        # Skipped as busy or damaged, or read as last committed; never the new value.
+                        self.assertIn((timing.daily_hours(_UTC), timing.unreadable), [({}, 1), ({_DAY: 1.0}, 0)])
+
+    def test_one_damaged_interval_keeps_the_other(self):
+        good = field(32, stamp(0)) + field(8, stamp(3600))
+        with TemporaryDirectory() as folder:
+            timing = self._timing(Path(folder), [field(1, stamp(60)) + field(7, stamp(0)) + field(9, b"") + good])
+        self.assertEqual((timing.daily_hours(_UTC), timing.unreadable), ({_DAY: 1.0}, 1))
 
     def test_damaged_intervals_are_counted(self):
         records = [field(32, stamp(60)) + field(8, stamp(0)),

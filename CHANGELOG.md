@@ -6,7 +6,7 @@
 - Report why an account-usage export failed when the Codex server exits early on macOS, instead of a generic local error.
 - Read closed Antigravity databases without leaving SQLite `-wal` and `-shm` files beside them.
 - Attribute each Antigravity interval to its own start date when it touches earlier work, instead of the first interval's date.
-- Count unreadable folders, damaged records and unusable durations in Antigravity and Muse Code reports, so partial totals carry a warning. Unreadable data roots and link loops no longer stop the report.
+- Count unreadable folders, damaged records and unusable durations in Antigravity and Muse Code reports, so partial totals carry a warning. Unreadable data roots and link loops no longer stop the report, and one damaged interval no longer discards the other interval in its record.
 - Count unreadable session folders in Codex-only reports, and show open errors after `--export`.
 - Include Claude main sessions when a folder above the scanned one is named `subagents`.
 - Skip and count a turn with an impossible start time instead of refusing the whole export.
