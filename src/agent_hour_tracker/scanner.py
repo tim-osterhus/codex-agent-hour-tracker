@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import sys
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -50,11 +51,8 @@ _TIMESTAMP_PREFIX = re.compile(
     rb'^\s*\{\s*"timestamp"\s*:\s*"([^"\\]*)"(?=\s*[,}])'
 )
 _TASK_EVENT_TYPES_BYTES = frozenset((b"task_started", b"task_complete"))
-# One whole JSON string: unescaped ASCII, valid escapes and well-formed UTF-8.
-# Possessive repeats keep long transcript strings linear and backtrack-free. The
-# plain run is outside the alternation because PyPy misreads a repeat nested there.
-_JSON_STRING = re.compile(
-    rb'"[\x20\x21\x23-\x5b\x5d-\x7f]*+(?:'
+_JSON_PLAIN = rb"[\x20\x21\x23-\x5b\x5d-\x7f]*+"
+_JSON_ENCODED = (
     rb'(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})'
     rb"|[\xc2-\xdf][\x80-\xbf]"
     rb"|\xe0[\xa0-\xbf][\x80-\xbf]"
@@ -63,9 +61,26 @@ _JSON_STRING = re.compile(
     rb"|\xf0[\x90-\xbf][\x80-\xbf]{2}"
     rb"|[\xf1-\xf3][\x80-\xbf]{3}"
     rb"|\xf4[\x80-\x8f][\x80-\xbf]{2})"
-    rb'[\x20\x21\x23-\x5b\x5d-\x7f]*+'
-    rb')*+"'
 )
+
+
+def _json_string_pattern(*, possessive: bool) -> re.Pattern[bytes]:
+    """Match one whole JSON string of plain ASCII, escapes and valid UTF-8.
+
+    Possessive repeats keep long transcript strings linear and backtrack-free.
+    The plain run is outside the alternation because PyPy misreads a repeat
+    nested there. The outer repeat may be an ordinary one, which is as strict
+    and still linear but needs memory for every escape or non-ASCII character.
+    """
+
+    repeat = rb"*+" if possessive else rb"*"
+    return re.compile(
+        rb'"' + _JSON_PLAIN + rb"(?:" + _JSON_ENCODED + _JSON_PLAIN + rb")" + repeat + rb'"'
+    )
+
+
+# CPython before 3.11.5 keeps the bytes of a failed possessive pass (gh-106052).
+_JSON_STRING = _json_string_pattern(possessive=sys.version_info >= (3, 11, 5))
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,7 +6,9 @@ import json
 import random
 import unittest
 
-from agent_hour_tracker.scanner import _skip_json_string
+from agent_hour_tracker.scanner import _json_string_pattern, _skip_json_string
+
+_ORDINARY = _json_string_pattern(possessive=False)  # Used by CPython before 3.11.5.
 
 
 def _reference_codepoint(raw_line: bytes, cursor: int) -> int | None:
@@ -77,9 +79,10 @@ def _reference_skip(raw_line: bytes, cursor: int) -> int | None:
 
 class JsonStringMatcherTests(unittest.TestCase):
     def assert_same(self, raw: bytes, cursor: int = 0) -> None:
-        self.assertEqual(
-            _skip_json_string(raw, cursor), _reference_skip(raw, cursor), (raw, cursor)
-        )
+        expected = _reference_skip(raw, cursor)
+        self.assertEqual(_skip_json_string(raw, cursor), expected, (raw, cursor))
+        ordinary = _ORDINARY.match(raw, cursor)
+        self.assertEqual(ordinary and ordinary.end(), expected, (raw, cursor))
 
     def test_every_one_and_two_byte_body(self) -> None:
         for first in range(256):
