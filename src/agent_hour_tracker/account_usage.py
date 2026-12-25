@@ -54,7 +54,7 @@ def resolve_codex(explicit: str | None) -> str:
         shutil.which('codex'),
     ]
     for candidate in candidates:
-        if candidate and Path(candidate).is_file():
+        if candidate and os.path.isfile(candidate):
             if (Path(candidate).suffix.lower() in ('.cmd', '.bat')
                     or (os.name == 'nt' and Path(candidate).suffix.lower() != '.exe')):
                 raise ExportError('PATH resolves to a Windows shell shim; pass a native codex.exe using --codex.')

@@ -664,7 +664,9 @@ def _consume_start(
     found_started, started_at = _direct_field(event, "started_at")
     if not found_id or not _hashable_turn_id(turn_id):
         return False
-    valid_started, started_value = _timestamp(started_at if found_started else _MISSING)
+    valid_started, started_value = _timestamp(
+        started_at if found_started else _MISSING, latest=_MAX_TIMESTAMP
+    )
     if not valid_started or started_value is None:
         return False
     starts[turn_id] = _OpenTurn(
@@ -687,7 +689,7 @@ def _consume_completion(
     start_value = open_turn.started_at if open_turn is not None else None
     found_started, started_at = _direct_field(event, "started_at")
     if found_started:
-        valid_started, completion_started = _timestamp(started_at)
+        valid_started, completion_started = _timestamp(started_at, latest=_MAX_TIMESTAMP)
         if not valid_started or completion_started is None:
             if start_value is None:
                 diagnostics.unmatched_completions += 1
@@ -717,7 +719,7 @@ def _valid_completion_metadata(
 ) -> tuple[bool, _ParsedTurn | None]:
     found_started, started_at = _direct_field(event, "started_at")
     if found_started:
-        valid_started, resolved_started = _timestamp(started_at)
+        valid_started, resolved_started = _timestamp(started_at, latest=_MAX_TIMESTAMP)
         if not valid_started or resolved_started is None:
             return False, None
     else:
@@ -836,14 +838,16 @@ def _turn_sort_key(parsed_turn: _ParsedTurn) -> tuple[float, str, str, float]:
     )
 
 
-def _timestamp(value: object) -> tuple[bool, float | None]:
+def _timestamp(
+    value: object, *, latest: float = sys.float_info.max
+) -> tuple[bool, float | None]:
     if not _numeric(value):
         return False, None
     try:
         converted = float(value)
     except (TypeError, ValueError, OverflowError):
         return False, None
-    if not 0 <= converted <= _MAX_TIMESTAMP:
+    if not 0 <= converted <= latest:
         return False, None
     return True, converted
 

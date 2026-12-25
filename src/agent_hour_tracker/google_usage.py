@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -176,7 +177,7 @@ def main(argv: list[str], *, combined: bool = False) -> int:
         print("error: --muse-sessions-dir requires Muse Code in the report", file=sys.stderr)
         return 2
     for root in muse_roots or ():
-        if not root.is_dir():
+        if not os.path.isdir(root):
             print(f"error: Muse Code sessions directory does not exist: {root}", file=sys.stderr)
             return 2
     timezone = _resolve_timezone(args.timezone, sys.stderr)

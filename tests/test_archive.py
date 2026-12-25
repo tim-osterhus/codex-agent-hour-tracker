@@ -313,6 +313,14 @@ class ArchiveTests(unittest.TestCase):
                     archive = collect_archive([], claude_paths=[path])
                     self.assertEqual(len(archive["observations"]), expected)
 
+    def test_interrupted_write_leaves_no_file(self) -> None:
+        archive = archive_with_observations(observation("one", 1.0, "root"))
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "stopped.json"
+            with patch.object(json, "dump", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                write_archive(archive, path)
+            self.assertFalse(path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -224,6 +224,11 @@ class ClaudeScannerTests(unittest.TestCase):
         self.assertEqual(_scan_file(Path("/nonexistent/claude-session.jsonl"), diagnostics), [])
         self.assertEqual(diagnostics.open_errors, 1)
 
+    def test_start_no_calendar_can_show_is_diagnosed(self):
+        observations, diagnostics = self.scan(self.event(timestamp="9999-12-31T23:59:59-10:00"))
+        self.assertFalse(observations)
+        self.assertEqual(diagnostics.malformed_lines, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -264,11 +264,13 @@ def write_archive(archive: dict, path: Path) -> None:
                 separators=(",", ":"),
             )
             handle.write("\n")
-    except OSError:
+    except BaseException as error:  # An interrupted export must not look finished.
         if created:
             with contextlib.suppress(OSError):
                 os.unlink(path)
-        raise ArchiveError("unable to write archive") from None
+        if isinstance(error, OSError):
+            raise ArchiveError("unable to write archive") from None
+        raise
     finally:
         if descriptor != -1:
             os.close(descriptor)

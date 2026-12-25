@@ -34,7 +34,7 @@ def prefer_plain_session(path: Path) -> Path:
 
     if path.name.endswith(".jsonl.zst"):
         plain = path.with_suffix("")
-        if plain.is_file():
+        if os.path.isfile(plain):  # Path.is_file() can raise before Python 3.14.
             return plain
     return path
 

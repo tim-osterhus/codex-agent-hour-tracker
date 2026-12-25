@@ -8,13 +8,13 @@ Main-session records do not establish human origin and remain unknown sources.
 
 from __future__ import annotations
 
-import math
 import re
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
 from .scanner import (
+    _MAX_TIMESTAMP,
     CompletedTurn,
     ScanDiagnostics,
     _ParsedTurn,
@@ -111,7 +111,7 @@ def _completion(
     except (ValueError, OverflowError, OSError):
         return None
     started_at = ended_at - duration
-    if not math.isfinite(started_at) or started_at < 0:
+    if not 0 <= started_at <= _MAX_TIMESTAMP:
         return None
     return _ParsedTurn(
         # Forks copy historical records into a different session. Their immutable

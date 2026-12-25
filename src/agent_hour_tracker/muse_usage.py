@@ -62,7 +62,7 @@ def scan_muse(roots: list[Path] | None, timezone: ZoneInfo) -> MuseUsage:
 
     for root in _default_roots() if roots is None else roots:
         try:
-            paths = [root] if root.is_file() else walk_files(root, "session.jsonl".__eq__, skipped)
+            paths = [root] if os.path.isfile(root) else walk_files(root, "session.jsonl".__eq__, skipped)
             for path in paths:
                 resolved = path.resolve()
                 if resolved in seen:
