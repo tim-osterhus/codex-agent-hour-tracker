@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 
 - Scan sessions faster by matching JSON strings with a compiled pattern instead of a per-byte loop. Accepted input, results and diagnostics are unchanged.
 - Report why an account-usage export failed when the Codex server exits early on macOS, instead of a generic local error.
